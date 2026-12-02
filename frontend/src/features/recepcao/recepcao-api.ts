@@ -26,6 +26,7 @@ export type TipoDFe =
 
 export type OrigemCaptura =
   | 'sefaz_distribuicao'
+  | 'adn_nfse'
   | 'focus_nfsen'
   | 'upload_xml'
   | 'upload_pdf';
@@ -143,10 +144,27 @@ export async function getReceivedDocument(
   });
 }
 
+/** nfe = SEFAZ (Distribuição DF-e); nfse = Portal Nacional da NFS-e (ADN). */
+export type FonteRecepcao = 'nfe' | 'nfse';
+
 export interface SyncRecebidosPayload {
   certificateVaultRef: string;
   maxIterations?: number;
   resetCursor?: boolean;
+  fontes?: FonteRecepcao[];
+}
+
+export interface SyncFonteResultado {
+  fonte: FonteRecepcao;
+  consultada: boolean;
+  erro: boolean;
+  iterations: number;
+  capturedDocs: number;
+  finalCursor: string;
+  lastCStat: string | null;
+  xMotivo: string | null;
+  mensagem: string;
+  pausadaAte: string | null;
 }
 
 export interface SyncRecebidosResponse {
@@ -155,6 +173,7 @@ export interface SyncRecebidosResponse {
   finalCursor: string;
   lastCStat: string | null;
   xMotivo: string | null;
+  fontes: SyncFonteResultado[];
 }
 
 export async function syncRecebidos(

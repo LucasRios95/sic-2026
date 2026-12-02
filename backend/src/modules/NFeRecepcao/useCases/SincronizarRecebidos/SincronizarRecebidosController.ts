@@ -11,6 +11,7 @@ export class SincronizarRecebidosController {
       certificateVaultRef: request.body.certificateVaultRef,
       maxIterations: request.body.maxIterations,
       resetCursor: request.body.resetCursor,
+      fontes: request.body.fontes,
     });
     return response.json({ data: result });
   }

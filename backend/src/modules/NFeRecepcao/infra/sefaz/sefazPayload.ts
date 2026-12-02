@@ -68,7 +68,8 @@ export function parseResumoNFe(xml: string): ResumoNFeData {
   }
 
   const cnpjRaw = String(
-    resNFe.CNPJ ?? resNFe.cnpj ?? findRecursive(parsed, 'CNPJ') ?? findRecursive(parsed, 'cnpj') ?? '',
+    // Produtor rural emite NF-e com CPF: o resumo traz <CPF> no lugar do <CNPJ>.
+    resNFe.CNPJ ?? resNFe.CPF ?? findRecursive(parsed, 'CNPJ') ?? findRecursive(parsed, 'CPF') ?? '',
   );
   return {
     chaveAcesso,

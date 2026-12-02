@@ -74,6 +74,11 @@ const envSchema = z.object({
   RECEPCAO_AUTO_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(30).default(60),
   RECEPCAO_AUTO_SYNC_MAX_ITERATIONS: z.coerce.number().int().positive().max(50).default(10),
 
+  // --- NFS-e recebidas: distribuição do ADN (Portal Nacional da NFS-e) ---
+  // Vazio = URL oficial conforme o ambiente da empresa (produção ou produção restrita).
+  ADN_BASE_URL: z.string().optional().default(''),
+  ADN_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+
   // --- Validação XSD da NF-e (antes de assinar/transmitir) ---
   // block: XML inválido vira rejeição local, sem ir à SEFAZ (default).
   // warn:  loga os erros mas transmite mesmo assim (observação).

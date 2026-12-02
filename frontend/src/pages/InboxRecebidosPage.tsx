@@ -20,6 +20,7 @@ import {
   importarXmlRecebido,
   listReceivedDocuments,
   syncRecebidos,
+  type FonteRecepcao,
   type ReceivedDocument,
   type ReceivedDocumentStatus,
 } from '@/features/recepcao/recepcao-api';
@@ -147,8 +148,8 @@ export function InboxRecebidosPage(): React.ReactElement {
             Inbox de Notas Recebidas
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
-            DF-e emitidos contra o CNPJ desta empresa (NF-e modelo 55 inicialmente).
-            Sincronizado periodicamente com a SEFAZ via Distribuição DF-e.
+            Documentos emitidos contra o CNPJ desta empresa: NF-e pela SEFAZ (Distribuição
+            DF-e) e NFS-e tomadas pelo Portal Nacional, com o certificado A1.
           </p>
         </div>
 
@@ -192,7 +193,7 @@ export function InboxRecebidosPage(): React.ReactElement {
             <DialogTrigger asChild>
               <Button variant="primary" className="gap-2">
                 <ArrowDownLeft className="h-4 w-4" />
-                Sincronizar SEFAZ
+                Buscar notas
               </Button>
             </DialogTrigger>
             <SyncDialogContent
@@ -284,7 +285,7 @@ export function InboxRecebidosPage(): React.ReactElement {
           {!search && !statusFilter && (
             <>
               <p className="text-xs text-muted-foreground mt-1 mb-4 max-w-md mx-auto">
-                Clique em <strong>Sincronizar SEFAZ</strong> para buscar manualmente, ou
+                Clique em <strong>Buscar notas</strong> para consultar agora, ou
                 aguarde o worker rodar (a cada 30 minutos por padrão).
               </p>
               <Button variant="primary" onClick={() => setSyncOpen(true)} className="gap-2">
@@ -359,16 +360,19 @@ export function InboxRecebidosPage(): React.ReactElement {
                     {OrigemLabel[doc.origemCaptura] ?? doc.origemCaptura}
                   </td>
                   <td className="px-4 py-3">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openManifest(doc);
-                      }}
-                    >
-                      Manifestar
-                    </Button>
+                    {/* Manifestação do destinatário só existe para NF-e. */}
+                    {doc.tipo === 'NFE_55' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openManifest(doc);
+                        }}
+                      >
+                        Manifestar
+                      </Button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -386,8 +390,14 @@ export function InboxRecebidosPage(): React.ReactElement {
   );
 }
 
+const FONTE_LABEL: Record<FonteRecepcao, string> = {
+  nfe: 'NF-e (SEFAZ)',
+  nfse: 'NFS-e tomadas (Portal Nacional)',
+};
+
 const OrigemLabel: Record<string, string> = {
   sefaz_distribuicao: 'SEFAZ',
+  adn_nfse: 'Portal Nacional',
   focus_nfsen: 'Focus NFS-e',
   upload_xml: 'Upload XML',
   upload_pdf: 'Upload PDF',
@@ -402,6 +412,7 @@ function SyncDialogContent({
 }): React.ReactElement {
   const [certificateVaultRef, setCertificateVaultRef] = useState('');
   const [resetCursor, setResetCursor] = useState(false);
+  const [fontes, setFontes] = useState<FonteRecepcao[]>(['nfe', 'nfse']);
   const certificatesQuery = useQuery({
     queryKey: ['certificates'],
     queryFn: listCertificates,
@@ -409,14 +420,16 @@ function SyncDialogContent({
   const ativos = certificatesQuery.data?.filter((c) => c.active) ?? [];
 
   const mutation = useMutation({
-    mutationFn: () => syncRecebidos({ certificateVaultRef, maxIterations: 10, resetCursor }),
+    mutationFn: () =>
+      syncRecebidos({ certificateVaultRef, maxIterations: 10, resetCursor, fontes }),
     onSuccess: (result) => {
-      const diagnostico = result.lastCStat
-        ? ` cStat ${result.lastCStat}${result.xMotivo ? ` (${result.xMotivo})` : ''}.`
-        : '';
-      toast.success(
-        `${result.capturedDocs} documento${result.capturedDocs !== 1 ? 's' : ''} capturado${result.capturedDocs !== 1 ? 's' : ''} em ${result.iterations} iteração${result.iterations !== 1 ? 'ões' : ''}.${diagnostico}`,
-      );
+      // Uma mensagem por fonte: a SEFAZ pode estar em pausa e o Portal Nacional ter notas.
+      for (const fonte of result.fontes ?? []) {
+        const texto = `${FONTE_LABEL[fonte.fonte]}: ${fonte.mensagem}`;
+        if (fonte.erro) toast.error(texto, { duration: 10_000 });
+        else if (!fonte.consultada) toast.info(texto, { duration: 8_000 });
+        else toast.success(texto);
+      }
       onSynced();
     },
     onError: (err) => {
@@ -436,11 +449,11 @@ function SyncDialogContent({
   return (
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>Sincronizar com SEFAZ</DialogTitle>
+        <DialogTitle>Buscar notas recebidas</DialogTitle>
         <DialogDescription>
-          Dispara uma consulta imediata ao serviço Distribuição DF-e da SEFAZ. Cada
-          execução baixa até 50 documentos novos. O worker faz isso automaticamente em
-          background — use só quando o operador quer reconsultar imediatamente.
+          Consulta agora, com o certificado A1 da empresa, as NF-e emitidas contra o CNPJ
+          (SEFAZ, Distribuição DF-e) e as NFS-e tomadas (Portal Nacional). Quando a SEFAZ
+          responde que não há nada novo, ela só aceita outra consulta 1 hora depois.
         </DialogDescription>
       </DialogHeader>
 
@@ -467,6 +480,25 @@ function SyncDialogContent({
           )}
         </div>
 
+        <div className="space-y-2">
+          <Label className="text-xs">Fontes</Label>
+          {(['nfe', 'nfse'] as const).map((fonte) => (
+            <label key={fonte} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-border"
+                checked={fontes.includes(fonte)}
+                onChange={(e) =>
+                  setFontes((atual) =>
+                    e.target.checked ? [...atual, fonte] : atual.filter((f) => f !== fonte),
+                  )
+                }
+              />
+              {FONTE_LABEL[fonte]}
+            </label>
+          ))}
+        </div>
+
         <label className="flex items-start gap-2 rounded-md border border-border p-3 text-sm">
           <input
             type="checkbox"
@@ -477,8 +509,8 @@ function SyncDialogContent({
           <span>
             <span className="font-medium text-foreground">Reconsultar do zero</span>
             <span className="block text-xs text-muted-foreground">
-              Reinicia o NSU para 0 antes de sincronizar. Use quando o cursor pode ter
-              avançado indevidamente.
+              Reinicia o NSU para 0 e baixa de novo tudo o que a fonte ainda guarda (a SEFAZ
+              mantém cerca de 3 meses). Notas já gravadas não duplicam.
             </span>
           </span>
         </label>
@@ -490,15 +522,20 @@ function SyncDialogContent({
           <Button
             type="submit"
             variant="primary"
-            disabled={mutation.isPending || !certificateVaultRef || ativos.length === 0}
+            disabled={
+              mutation.isPending ||
+              !certificateVaultRef ||
+              ativos.length === 0 ||
+              fontes.length === 0
+            }
           >
             {mutation.isPending ? (
               <>
                 <Loader2 className="animate-spin" />
-                Sincronizando…
+                Buscando…
               </>
             ) : (
-              'Sincronizar agora'
+              'Buscar agora'
             )}
           </Button>
         </div>

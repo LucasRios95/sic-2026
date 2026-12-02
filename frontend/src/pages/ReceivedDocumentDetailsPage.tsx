@@ -145,11 +145,13 @@ export function ReceivedDocumentDetailsPage(): React.ReactElement {
           )}
         </div>
 
-        <div className="flex flex-wrap items-start gap-2">
-          <Button variant="primary" onClick={() => setManifestOpen(true)}>
-            Manifestar
-          </Button>
-        </div>
+        {document.tipo === 'NFE_55' && (
+          <div className="flex flex-wrap items-start gap-2">
+            <Button variant="primary" onClick={() => setManifestOpen(true)}>
+              Manifestar
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 animate-fade-in" style={{ animationDelay: '50ms' }}>

@@ -51,10 +51,11 @@ export function parseProcNFe(nfeNode: Record<string, unknown>): ParsedReceivedXm
     chaveAcesso,
     numero: stringOrNull(ide.nNF),
     serie: stringOrNull(ide.serie),
-    emitenteCnpj: onlyDigits(emit.CNPJ),
+    // Produtor rural emite com CPF.
+    emitenteCnpj: onlyDigits(emit.CNPJ ?? emit.CPF),
     emitenteNome: requiredString(emit.xNome, 'NF-e sem emit/xNome'),
     emitenteUf: stringOrNull(enderEmit.UF),
-    destinatarioCnpj: onlyDigitsOrNull(dest.CNPJ),
+    destinatarioCnpj: onlyDigitsOrNull(dest.CNPJ ?? dest.CPF),
     dhEmissao: dateOrNow(ide.dhEmi),
     valorTotal: stringOrDefault(total.vNF, '0.00'),
   };

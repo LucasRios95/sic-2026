@@ -2,7 +2,9 @@ import { XMLParser } from 'fast-xml-parser';
 import { inject, injectable } from 'tsyringe';
 
 import { AmbienteSefaz } from '@modules/Companies/infra/typeorm/entities/Company';
+import { UF_CODIGO } from '@modules/NFe/domain/nfe-enums';
 import { SefazSoapClient } from '@modules/NFe/infra/sefaz/SefazSoapClient';
+import { IntegrationError } from '@shared/errors';
 import { logger } from '@shared/logger';
 
 import { decodeDocZip, DocZipRaw } from './sefazPayload';
@@ -10,9 +12,12 @@ import { decodeDocZip, DocZipRaw } from './sefazPayload';
 export interface DistribuicaoResult {
   cStat: string | null;
   xMotivo: string | null;
-  /** NSU mais recente do ambiente (`ultNSU` retornado pelo SEFAZ) — usado para detectar lacunas. */
+  /**
+   * `ultNSU` da resposta: último NSU PESQUISADO nesta consulta. É o cursor da próxima
+   * chamada (NT 2014.002) — avançar para outro valor pula documentos.
+   */
   ultNSU: string | null;
-  /** NSU mais alto contido no lote desta resposta — usado para avançar o cursor. */
+  /** `maxNSU` da resposta: maior NSU existente no Ambiente Nacional para o CNPJ. */
   maxNSU: string | null;
   documentos: DocZipRaw[];
 }
@@ -31,8 +36,9 @@ const xmlParser = new XMLParser({
  *
  * Limitações por chamada (impostas pela SEFAZ):
  *  - Máximo 50 docZip por resposta.
- *  - Quando o `maxNSU` retornado for menor que o `ultNSU`, ainda há mais documentos —
- *    o caller faz nova chamada com cursor avançado.
+ *  - Enquanto `ultNSU` < `maxNSU` ainda há documentos: o caller chama de novo a partir
+ *    do `ultNSU` devolvido. Com `ultNSU` = `maxNSU` (ou cStat 137) a fila acabou e a
+ *    próxima consulta só depois de 1 h.
  */
 @injectable()
 export class NFeDistribuicaoDFeService {
@@ -53,8 +59,16 @@ export class NFeDistribuicaoDFeService {
     ultNSU: string;
     certificateVaultRef: string;
   }): Promise<DistribuicaoResult> {
+    const cUFAutor = UF_CODIGO[input.ufEmitente];
+    if (!cUFAutor) {
+      throw new IntegrationError(
+        `UF da empresa (${input.ufEmitente || 'vazia'}) inválida para a Distribuição DF-e`,
+        'SEFAZ_DISTDFE_UF_INVALIDA',
+      );
+    }
     const body = this.buildBody({
       ambiente: input.ambiente,
+      cUFAutor,
       cnpjEmpresa: input.cnpjEmpresa,
       ultNSU: input.ultNSU,
     });
@@ -73,15 +87,17 @@ export class NFeDistribuicaoDFeService {
 
   private buildBody(input: {
     ambiente: AmbienteSefaz;
+    cUFAutor: string;
     cnpjEmpresa: string;
     ultNSU: string;
   }): string {
     const tpAmb = input.ambiente === AmbienteSefaz.PRODUCAO ? '1' : '2';
-    // cUFAutor 91 = ambiente nacional (não tem UF específica para distribuição).
+    // cUFAutor = código IBGE da UF do interessado (a empresa), como no Hub, que funciona.
+    // O 91 (Ambiente Nacional) que ia aqui não é a UF do autor da consulta.
     return [
       '<distDFeInt xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01">',
       `<tpAmb>${tpAmb}</tpAmb>`,
-      '<cUFAutor>91</cUFAutor>',
+      `<cUFAutor>${input.cUFAutor}</cUFAutor>`,
       `<CNPJ>${input.cnpjEmpresa.replace(/\D/g, '')}</CNPJ>`,
       '<distNSU>',
       `<ultNSU>${input.ultNSU.padStart(15, '0')}</ultNSU>`,
@@ -95,12 +111,19 @@ export class NFeDistribuicaoDFeService {
    * Tolerante a ausências (SEFAZ devolve cStat 138 "sem novidades" sem `docZip`).
    */
   private parseRetorno(responseXml: string): DistribuicaoResult {
-    if (!responseXml) {
-      return { cStat: null, xMotivo: null, ultNSU: null, maxNSU: null, documentos: [] };
+    const parsed = responseXml
+      ? (xmlParser.parse(responseXml) as Record<string, unknown>)
+      : {};
+    const root = asRecord(findRecursive(parsed, 'retDistDFeInt'));
+    if (!root) {
+      // Sem retDistDFeInt não houve resposta da SEFAZ (fault SOAP, página de erro, corpo
+      // vazio). Antes isso virava "0 documentos" silencioso e parecia que estava tudo ok.
+      const fault = findRecursive(parsed, 'Text') ?? findRecursive(parsed, 'faultstring');
+      throw new IntegrationError(
+        `Resposta inesperada da Distribuição DF-e${fault ? `: ${String(fault)}` : ''}`,
+        'SEFAZ_DISTDFE_RESPOSTA_INVALIDA',
+      );
     }
-    const parsed = xmlParser.parse(responseXml) as Record<string, unknown>;
-    const ret = asRecord(findRecursive(parsed, 'retDistDFeInt'));
-    const root = ret ?? asRecord(findRecursive(parsed, 'retDistribuicaoDFe')) ?? parsed;
 
     const cStat = stringField(root, 'cStat');
     const xMotivo = stringField(root, 'xMotivo');
@@ -122,7 +145,8 @@ export class NFeDistribuicaoDFeService {
       if (!obj) continue;
       const content = String(obj['#text'] ?? '');
       const nsu = String(obj['@NSU'] ?? '');
-      const schema = String(obj['@schema'] ?? '').replace(/_v\d+\.\d+/, '').split('_')[0];
+      // "resNFe_v1.01.xsd" → "resNFe"; "procNFe_v4.00.xsd" → "procNFe".
+      const schema = String(obj['@schema'] ?? '').split('_')[0];
       if (!content || !nsu) continue;
       try {
         documentos.push(decodeDocZip({ nsu, schema, base64Content: content }));

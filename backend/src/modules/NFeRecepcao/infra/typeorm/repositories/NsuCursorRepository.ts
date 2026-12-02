@@ -23,13 +23,19 @@ export class NsuCursorRepository implements INsuCursorRepository {
     return this.repo.save(created);
   }
 
-  async advance(id: string, newValue: string, lastCStat: string | null): Promise<void> {
+  async advance(
+    id: string,
+    newValue: string,
+    lastCStat: string | null,
+    pausedUntil?: Date | null,
+  ): Promise<void> {
     await this.repo.update(
       { id },
       {
         cursorValue: newValue,
         lastCStat,
         lastFetchedAt: new Date(),
+        ...(pausedUntil !== undefined ? { pausedUntil } : {}),
       },
     );
   }

@@ -6,6 +6,8 @@ export const sincronizarRecebidosSchema = z.object({
   certificateVaultRef: z.string().min(3).max(200),
   maxIterations: z.number().int().positive().max(50).optional(),
   resetCursor: z.boolean().optional(),
+  /** nfe = SEFAZ (Distribuição DF-e); nfse = Portal Nacional (ADN). Default: as duas. */
+  fontes: z.array(z.enum(['nfe', 'nfse'])).min(1).optional(),
 });
 
 export const importarXmlRecebidoSchema = z.object({

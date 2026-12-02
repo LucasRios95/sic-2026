@@ -59,7 +59,8 @@ export class ReceivedDocument extends BaseEntity {
   @Column({ type: 'enum', enum: TipoDFe })
   tipo!: TipoDFe;
 
-  @Column({ name: 'chave_acesso', type: 'varchar', length: 44, nullable: true })
+  /** 44 dígitos (NF-e/CT-e) ou 50 (NFS-e Nacional). */
+  @Column({ name: 'chave_acesso', type: 'varchar', length: 50, nullable: true })
   chaveAcesso?: string | null;
 
   @Column({ type: 'varchar', length: 20, nullable: true })

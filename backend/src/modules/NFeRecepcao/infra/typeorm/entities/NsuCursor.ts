@@ -35,4 +35,11 @@ export class NsuCursor extends BaseEntity {
   /** Último cStat recebido — útil para diagnóstico (138 = sem novidades, 137 = ok). */
   @Column({ name: 'last_c_stat', type: 'varchar', length: 10, nullable: true })
   lastCStat?: string | null;
+
+  /**
+   * Até quando a origem não deve ser consultada. A SEFAZ exige 1 h de espera depois do
+   * cStat 137, do 656 e do fim da fila; consultar antes gera 656 (consumo indevido).
+   */
+  @Column({ name: 'paused_until', type: 'timestamptz', nullable: true })
+  pausedUntil?: Date | null;
 }

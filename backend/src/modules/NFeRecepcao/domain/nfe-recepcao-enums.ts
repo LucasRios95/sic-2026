@@ -51,6 +51,8 @@ export const TIPO_MANIFESTACAO_CODIGO: Record<TipoManifestacao, string> = {
 /** Origem da captura — útil para o operador entender de onde veio o documento. */
 export enum OrigemCaptura {
   SEFAZ_DISTRIBUICAO = 'sefaz_distribuicao',
+  /** Distribuição de DF-e do ADN (Portal Nacional da NFS-e), com o A1 da empresa. */
+  ADN_NFSE = 'adn_nfse',
   FOCUS_NFSEN = 'focus_nfsen',
   UPLOAD_XML = 'upload_xml',
   UPLOAD_PDF = 'upload_pdf',

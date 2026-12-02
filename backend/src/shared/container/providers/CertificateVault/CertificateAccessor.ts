@@ -33,12 +33,14 @@ export class CertificateAccessor {
 
   /**
    * Converte o identificador recebido na request em vault_ref interno.
-   *  - String com prefixo `fs:` ou `mem:` é tratada como vaultRef cru (chamadas internas).
+   *  - String com prefixo `fs:`, `mem:` ou `db:` é tratada como vaultRef cru (chamadas internas).
    *  - Caso contrário, busca o Certificate por id dentro do companyId e devolve seu vaultRef.
    *  - Certificado inexistente, de outra empresa ou revogado → erro de negócio.
    */
   async resolveRef(companyId: string, publicIdOrVaultRef: string): Promise<string> {
-    if (publicIdOrVaultRef.startsWith('fs:') || publicIdOrVaultRef.startsWith('mem:')) {
+    // `db:` é o cofre Postgres (Railway): sem ele a recepção automática, que passa o
+    // vault_ref cru, procurava um Certificate com id `db:...` e falhava sempre.
+    if (/^(fs|mem|db):/.test(publicIdOrVaultRef)) {
       return publicIdOrVaultRef;
     }
     const cert = await this.certificates.findById(companyId, publicIdOrVaultRef);

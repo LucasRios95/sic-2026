@@ -71,6 +71,12 @@ export class RecepcaoAutoSyncScheduler {
               iterations: result.iterations,
               cStat: result.lastCStat,
               xMotivo: result.xMotivo,
+              fontes: result.fontes.map((f) => ({
+                fonte: f.fonte,
+                capturedDocs: f.capturedDocs,
+                erro: f.erro,
+                mensagem: f.mensagem,
+              })),
             },
             'Recepção automática DF-e concluída para empresa',
           );
