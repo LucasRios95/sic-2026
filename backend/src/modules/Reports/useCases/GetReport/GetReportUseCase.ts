@@ -1,10 +1,37 @@
 import { injectable } from 'tsyringe';
 
-import { DocumentStatus } from '@modules/NFe/domain/nfe-enums';
+import { DocumentStatus, FinalidadeNFe, TipoOperacao } from '@modules/NFe/domain/nfe-enums';
 import { ReceivedDocumentStatus } from '@modules/NFeRecepcao/domain/nfe-recepcao-enums';
 import { appDataSource } from '@shared/infra/typeorm/data-source';
 
-export type ReportType = 'faturamento' | 'apuracao' | 'entradas' | 'rankings';
+export type ReportType =
+  | 'vendas-produto'
+  | 'faturamento'
+  | 'apuracao'
+  | 'entradas'
+  | 'rankings';
+
+export const REPORT_TYPES: ReportType[] = [
+  'vendas-produto',
+  'faturamento',
+  'apuracao',
+  'entradas',
+  'rankings',
+];
+
+/**
+ * CFOPs de venda (saída), sem o ponto. Usado como regex POSIX no Postgres e também
+ * vale como RegExp JS (testado em GetReportUseCase.spec).
+ *  - x101–x123: vendas de produção própria/terceiros (inclui ZFM, consignação,
+ *    entrega futura e venda à ordem). Fora: x124/x125 (industrialização p/ terceiros).
+ *  - x401–x405: vendas com substituição tributária.
+ *  - x651–x656 e x667: vendas de combustíveis/lubrificantes.
+ *  - 7127: exportação sob drawback (as demais 71xx/765x já caem nas faixas acima).
+ * Remessas, transferências, bonificações (x910) e simples faturamento (x922) ficam
+ * de fora — não são venda da mercadoria.
+ */
+export const CFOP_VENDA_REGEX =
+  '^([567](10[1-9]|11[0-9]|12[0-3]|40[1-5]|65[1-6]|667)|7127)$';
 
 interface IRequest {
   companyId: string;
@@ -25,6 +52,8 @@ export interface ReportResponse {
 export class GetReportUseCase {
   async execute(request: IRequest): Promise<ReportResponse> {
     switch (request.type) {
+      case 'vendas-produto':
+        return this.vendasPorProduto(request);
       case 'faturamento':
         return this.faturamento(request);
       case 'apuracao':
@@ -36,6 +65,79 @@ export class GetReportUseCase {
       default:
         return assertNever(request.type);
     }
+  }
+
+  /**
+   * Vendas por produto: itens de NF-e autorizadas, de saída, finalidade normal e CFOP
+   * de venda. Agrupa pelo produto cadastrado (código/descrição atuais do cadastro);
+   * item sem vínculo agrupa pelo código impresso na nota. A unidade entra no grupo
+   * para não somar quantidades de unidades diferentes (CX e UN do mesmo produto).
+   */
+  private async vendasPorProduto(request: IRequest): Promise<ReportResponse> {
+    const base = appDataSource
+      .createQueryBuilder()
+      .from('nfe_items', 'item')
+      .innerJoin('nfes', 'nfe', 'nfe.id = item.nfe_id')
+      .where('nfe.company_id = :companyId', { companyId: request.companyId })
+      .andWhere('nfe.status = :status', { status: DocumentStatus.AUTHORIZED })
+      .andWhere('nfe.tipo_operacao = :saida', { saida: TipoOperacao.SAIDA })
+      .andWhere('nfe.finalidade = :normal', { normal: FinalidadeNFe.NORMAL })
+      .andWhere('item.cfop ~ :cfopVenda', { cfopVenda: CFOP_VENDA_REGEX })
+      .andWhere('nfe.dh_emissao BETWEEN :from AND :to', {
+        from: request.from,
+        to: request.to,
+      });
+
+    const totals = await base
+      .clone()
+      .select('COUNT(DISTINCT nfe.id)::int', 'notas')
+      .addSelect('COUNT(DISTINCT nfe.customer_id)::int', 'clientes')
+      .addSelect('COALESCE(SUM(item.valor_total), 0)::text', 'valorBruto')
+      .addSelect('COALESCE(SUM(item.valor_desconto), 0)::text', 'descontos')
+      .addSelect(
+        'COALESCE(SUM(item.valor_total - item.valor_desconto), 0)::text',
+        'valorLiquido',
+      )
+      .getRawOne<Record<string, string | number>>();
+
+    const valorLiquidoSql = 'COALESCE(SUM(item.valor_total - item.valor_desconto), 0)';
+    const produtos = await base
+      .clone()
+      .leftJoin('products', 'product', 'product.id = item.product_id')
+      .select('COALESCE(MAX(product.codigo), MAX(item.codigo))', 'codigo')
+      .addSelect('COALESCE(MAX(product.descricao), MAX(item.descricao))', 'descricao')
+      .addSelect('COALESCE(MAX(product.ncm), MAX(item.ncm))', 'ncm')
+      .addSelect('item.unidade_comercial', 'unidade')
+      .addSelect('COUNT(DISTINCT nfe.id)::int', 'notas')
+      .addSelect('COALESCE(SUM(item.quantidade_comercial), 0)::text', 'quantidade')
+      .addSelect(
+        'CASE WHEN SUM(item.quantidade_comercial) > 0 ' +
+          'THEN ROUND(SUM(item.valor_total) / SUM(item.quantidade_comercial), 2) END::text',
+        'precoMedio',
+      )
+      .addSelect('COALESCE(SUM(item.valor_total), 0)::text', 'valorBruto')
+      .addSelect('COALESCE(SUM(item.valor_desconto), 0)::text', 'descontos')
+      .addSelect(`${valorLiquidoSql}::text`, 'valorLiquido')
+      .addSelect(
+        "to_char(MAX(nfe.dh_emissao) AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')",
+        'ultimaVenda',
+      )
+      .groupBy("COALESCE(item.product_id::text, 'cod:' || item.codigo)")
+      .addGroupBy('item.unidade_comercial')
+      .orderBy(valorLiquidoSql, 'DESC')
+      .getRawMany<Record<string, string | number | null>>();
+
+    const totalLiquido = Number(totals?.valorLiquido ?? 0);
+    const rows = produtos.map((row, index) => ({
+      posicao: index + 1,
+      ...row,
+      participacao:
+        totalLiquido > 0
+          ? ((Number(row.valorLiquido ?? 0) / totalLiquido) * 100).toFixed(2)
+          : '0.00',
+    }));
+
+    return this.response(request, { produtos: rows.length, ...(totals ?? {}) }, rows);
   }
 
   private async faturamento(request: IRequest): Promise<ReportResponse> {

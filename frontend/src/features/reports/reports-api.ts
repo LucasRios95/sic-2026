@@ -8,7 +8,12 @@ function companyOrThrow(): string {
   return id;
 }
 
-export type ReportType = 'faturamento' | 'apuracao' | 'entradas' | 'rankings';
+export type ReportType =
+  | 'vendas-produto'
+  | 'faturamento'
+  | 'apuracao'
+  | 'entradas'
+  | 'rankings';
 
 export interface ReportResponse {
   type: ReportType;

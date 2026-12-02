@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, Download, Loader2 } from 'lucide-react';
+import { BarChart3, Download, Loader2, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -18,6 +18,11 @@ import { Input } from '@/shared/components/ui/Input';
 import { Label } from '@/shared/components/ui/Label';
 
 const REPORTS: Array<{ type: ReportType; label: string; description: string }> = [
+  {
+    type: 'vendas-produto',
+    label: 'Vendas por produto',
+    description: 'Quantidade e valor vendidos de cada produto no período.',
+  },
   {
     type: 'faturamento',
     label: 'Faturamento',
@@ -40,10 +45,57 @@ const REPORTS: Array<{ type: ReportType; label: string; description: string }> =
   },
 ];
 
+type ColumnFormat = 'text' | 'integer' | 'money' | 'quantity' | 'percent';
+
+interface ReportColumn {
+  key: string;
+  label: string;
+  format?: ColumnFormat;
+}
+
+/**
+ * Colunas com ordem, rótulo e formato fixos. Relatório sem entrada aqui cai no modo
+ * genérico (cabeçalhos derivados das chaves das linhas).
+ */
+const COLUMNS: Partial<Record<ReportType, ReportColumn[]>> = {
+  'vendas-produto': [
+    { key: 'posicao', label: '#', format: 'integer' },
+    { key: 'codigo', label: 'Código' },
+    { key: 'descricao', label: 'Descrição' },
+    { key: 'ncm', label: 'NCM' },
+    { key: 'unidade', label: 'Un.' },
+    { key: 'notas', label: 'Notas', format: 'integer' },
+    { key: 'quantidade', label: 'Quantidade', format: 'quantity' },
+    { key: 'precoMedio', label: 'Preço médio', format: 'money' },
+    { key: 'valorBruto', label: 'Valor bruto', format: 'money' },
+    { key: 'descontos', label: 'Descontos', format: 'money' },
+    { key: 'valorLiquido', label: 'Valor líquido', format: 'money' },
+    { key: 'participacao', label: '% do total', format: 'percent' },
+    { key: 'ultimaVenda', label: 'Última venda' },
+  ],
+};
+
+const TOTAL_LABELS: Record<string, string> = {
+  produtos: 'Produtos vendidos',
+  notas: 'Notas de venda',
+  clientes: 'Clientes',
+  valorBruto: 'Valor bruto',
+  descontos: 'Descontos',
+  valorLiquido: 'Valor líquido',
+};
+
+const REPORT_NOTES: Partial<Record<ReportType, string>> = {
+  'vendas-produto':
+    'NF-e autorizadas de saída, finalidade normal e CFOP de venda. Bonificações, remessas, ' +
+    'transferências e devoluções não entram. Produto vendido em unidades diferentes aparece ' +
+    'em uma linha por unidade.',
+};
+
 export function ReportsPage(): React.ReactElement {
-  const [type, setType] = useState<ReportType>('faturamento');
-  const [fromDate, setFromDate] = useState(firstDayOfMonth());
-  const [toDate, setToDate] = useState(today());
+  const [type, setType] = useState<ReportType>('vendas-produto');
+  const [fromDate, setFromDate] = useState(firstDayOfYear());
+  const [toDate, setToDate] = useState(lastDayOfYear());
+  const [search, setSearch] = useState('');
 
   const from = useMemo(() => new Date(`${fromDate}T00:00:00`).toISOString(), [fromDate]);
   const to = useMemo(() => new Date(`${toDate}T23:59:59`).toISOString(), [toDate]);
@@ -53,11 +105,23 @@ export function ReportsPage(): React.ReactElement {
     queryFn: () => getReport({ type, from, to }),
   });
 
-  const rows = query.data?.rows ?? [];
-  const headers = useMemo(
-    () => Array.from(new Set(rows.flatMap((row) => Object.keys(row)))),
-    [rows],
+  const rows = useMemo(() => query.data?.rows ?? [], [query.data]);
+  const columns = useMemo<ReportColumn[]>(
+    () =>
+      COLUMNS[type] ??
+      Array.from(new Set(rows.flatMap((row) => Object.keys(row)))).map((key) => ({
+        key,
+        label: labelize(key),
+      })),
+    [type, rows],
   );
+  const visibleRows = useMemo(() => {
+    const term = normalize(search.trim());
+    if (!term) return rows;
+    return rows.filter((row) =>
+      Object.values(row).some((value) => value !== null && normalize(String(value)).includes(term)),
+    );
+  }, [rows, search]);
 
   async function handleCsv(): Promise<void> {
     try {
@@ -82,7 +146,7 @@ export function ReportsPage(): React.ReactElement {
 
       <Card className="border-0 p-4">
         <div className="grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
             {REPORTS.map((report) => (
               <button
                 key={report.type}
@@ -121,7 +185,9 @@ export function ReportsPage(): React.ReactElement {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {Object.entries(query.data?.totals ?? {}).map(([key, value]) => (
           <Card key={key} className="border-0 p-4">
-            <p className="text-xs font-medium uppercase text-muted-foreground">{labelize(key)}</p>
+            <p className="text-xs font-medium uppercase text-muted-foreground">
+              {TOTAL_LABELS[key] ?? labelize(key)}
+            </p>
             <p className="mt-1 font-display text-2xl font-bold text-foreground">
               {formatValue(key, value)}
             </p>
@@ -130,49 +196,78 @@ export function ReportsPage(): React.ReactElement {
       </div>
 
       <Card className="border-0 overflow-hidden">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
             <h2 className="text-sm font-semibold text-foreground">
               {REPORTS.find((report) => report.type === type)?.label}
             </h2>
-            <p className="text-xs text-muted-foreground">{rows.length} linha(s)</p>
+            <p className="text-xs text-muted-foreground">
+              {visibleRows.length === rows.length
+                ? `${rows.length} linha(s)`
+                : `${visibleRows.length} de ${rows.length} linha(s)`}
+            </p>
           </div>
-          <Badge className="bg-muted text-muted-foreground">
-            {new Date(from).toLocaleDateString('pt-BR')} a{' '}
-            {new Date(to).toLocaleDateString('pt-BR')}
-          </Badge>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative w-64">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder="Filtrar linhas..."
+                className="pl-10"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <Badge className="bg-muted text-muted-foreground">
+              {new Date(from).toLocaleDateString('pt-BR')} a{' '}
+              {new Date(to).toLocaleDateString('pt-BR')}
+            </Badge>
+          </div>
         </div>
+        {REPORT_NOTES[type] && (
+          <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground">
+            {REPORT_NOTES[type]}
+          </p>
+        )}
 
         {query.isLoading ? (
           <div className="flex items-center justify-center gap-2 p-10 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
             Carregando relatório...
           </div>
-        ) : rows.length === 0 ? (
+        ) : visibleRows.length === 0 ? (
           <div className="p-10 text-center text-sm text-muted-foreground">
-            Nenhum dado encontrado para o período.
+            {rows.length === 0
+              ? 'Nenhum dado encontrado para o período.'
+              : 'Nenhuma linha corresponde ao filtro.'}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-muted/50">
                 <tr>
-                  {headers.map((header) => (
+                  {columns.map((column) => (
                     <th
-                      key={header}
-                      className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                      key={column.key}
+                      className={`whitespace-nowrap px-4 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground ${
+                        isNumeric(column) ? 'text-right' : 'text-left'
+                      }`}
                     >
-                      {labelize(header)}
+                      {column.label}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {rows.map((row, index) => (
+                {visibleRows.map((row, index) => (
                   <tr key={index} className="hover:bg-muted/30">
-                    {headers.map((header) => (
-                      <td key={header} className="px-4 py-3 text-foreground">
-                        {formatValue(header, row[header])}
+                    {columns.map((column) => (
+                      <td
+                        key={column.key}
+                        className={`px-4 py-3 text-foreground ${
+                          isNumeric(column) ? 'whitespace-nowrap text-right tabular-nums' : ''
+                        }`}
+                      >
+                        {renderCell(column, row[column.key])}
                       </td>
                     ))}
                   </tr>
@@ -186,13 +281,41 @@ export function ReportsPage(): React.ReactElement {
   );
 }
 
-function firstDayOfMonth(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+/** Período padrão: o ano corrente inteiro (01/01 a 31/12). */
+function firstDayOfYear(): string {
+  return `${new Date().getFullYear()}-01-01`;
 }
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
+function lastDayOfYear(): string {
+  return `${new Date().getFullYear()}-12-31`;
+}
+
+/** Minúsculas e sem acento, para o filtro achar "vinho" em "VINHO" e "acucar" em "AÇÚCAR". */
+function normalize(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function isNumeric(column: ReportColumn): boolean {
+  return column.format !== undefined && column.format !== 'text';
+}
+
+function renderCell(column: ReportColumn, value: string | number | null | undefined): string {
+  if (!column.format) return formatValue(column.key, value);
+  if (value === null || value === undefined || value === '') return '-';
+  switch (column.format) {
+    case 'money':
+      return formatMoney(value, String(value));
+    case 'quantity':
+      return formatQuantidade(value, String(value));
+    case 'percent':
+      return formatPercent(value, String(value));
+    case 'integer':
+    case 'text':
+      return String(value);
+  }
 }
 
 function labelize(value: string): string {

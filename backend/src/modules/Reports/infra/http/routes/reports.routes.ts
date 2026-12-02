@@ -1,7 +1,7 @@
 import { Router } from 'express';
 
 import { GetReportController } from '@modules/Reports/useCases/GetReport/GetReportController';
-import { ReportType } from '@modules/Reports/useCases/GetReport/GetReportUseCase';
+import { REPORT_TYPES } from '@modules/Reports/useCases/GetReport/GetReportUseCase';
 import { requireAuth } from '@shared/infra/http/middlewares/requireAuth';
 import { requirePermission } from '@shared/infra/http/middlewares/requirePermission';
 import { tenantContext } from '@shared/infra/http/middlewares/tenantContext';
@@ -12,11 +12,10 @@ import { reportQuerySchema } from '../validators/reportValidators';
 export const reportsRoutes = Router();
 
 const controller = new GetReportController();
-const types: ReportType[] = ['faturamento', 'apuracao', 'entradas', 'rankings'];
 
 reportsRoutes.use(requireAuth, tenantContext({ required: true }));
 
-for (const type of types) {
+for (const type of REPORT_TYPES) {
   reportsRoutes.get(
     `/${type}`,
     requirePermission(
