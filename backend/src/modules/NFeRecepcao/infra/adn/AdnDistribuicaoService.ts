@@ -8,6 +8,7 @@ import { AmbienteSefaz } from '@modules/Companies/infra/typeorm/entities/Company
 import { NFeSigner } from '@modules/NFe/infra/signing/NFeSigner';
 import { CertificateAccessor } from '@shared/container/providers/CertificateVault/CertificateAccessor';
 import { IntegrationError } from '@shared/errors';
+import { logger } from '@shared/logger';
 
 /**
  * Distribuição de DF-e do ADN (Ambiente de Dados Nacional da NFS-e), API do contribuinte
@@ -84,10 +85,29 @@ export const requisitarHttps: RequisitarAdn = (url, agente, timeoutMs) =>
 
 const ERRO_TLS = /CERT|SSL|TLS|ALERT|HANDSHAKE|mac verify/i;
 
+/** Resposta que vale tentar de novo: limite de taxa ou erro do servidor do ADN. */
+const statusTransitorio = (status: number): boolean => status === 429 || status >= 500;
+
+/** Falha de transporte que vale tentar de novo: rede/timeout, não handshake recusado. */
+function falhaTransitoria(err: unknown): boolean {
+  const e = err as NodeJS.ErrnoException;
+  return !ERRO_TLS.test(`${e?.code ?? ''} ${e?.message ?? String(err)}`);
+}
+
+const espera = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 @injectable()
 export class AdnDistribuicaoService {
   /** Transporte HTTP; trocado nos testes. */
   requisitar: RequisitarAdn = requisitarHttps;
+
+  /**
+   * Esperas antes de cada nova tentativa da mesma página (ms). O ADN oscila: conexão
+   * derrubada, timeout, 429 e 5xx esporádicos. Sem repetir, a busca inteira falhava
+   * por um soluço. A consulta é um GET e o cursor só anda depois de gravar a página,
+   * então repetir é seguro. Trocado nos testes.
+   */
+  esperasEntreTentativas: number[] = [2_000, 5_000];
 
   constructor(
     @inject(CertificateAccessor)
@@ -120,12 +140,7 @@ export class AdnDistribuicaoService {
       let nsu = input.aPartirDoNsu;
       for (let pagina = 0; pagina < input.maxPaginas; pagina++) {
         const url = `${base}/DFe/${nsu.toString()}?cnpjConsulta=${encodeURIComponent(cnpj)}&lote=true`;
-        let resposta: RespostaHttp;
-        try {
-          resposta = await this.requisitar(url, agente, env.ADN_TIMEOUT_MS);
-        } catch (err) {
-          throw traduzirFalha(err);
-        }
+        const resposta = await this.requisitarComNovaTentativa(url, agente, input.companyId);
 
         if (resposta.status === 401 || resposta.status === 403) {
           throw new IntegrationError(
@@ -135,8 +150,11 @@ export class AdnDistribuicaoService {
         }
         if (resposta.status === 404) return;
         if (resposta.status < 200 || resposta.status >= 300) {
+          const tentativas = this.esperasEntreTentativas.length + 1;
           throw new IntegrationError(
-            `Portal Nacional respondeu HTTP ${resposta.status}. Tente de novo em alguns minutos.`,
+            statusTransitorio(resposta.status)
+              ? `Portal Nacional instável (HTTP ${resposta.status} em ${tentativas} tentativas). Tente de novo em alguns minutos.`
+              : `Portal Nacional respondeu HTTP ${resposta.status}. Tente de novo em alguns minutos.`,
             'ADN_HTTP',
             { status: resposta.status },
           );
@@ -151,6 +169,46 @@ export class AdnDistribuicaoService {
       }
     } finally {
       agente.destroy();
+    }
+  }
+
+  /**
+   * Uma página com até `esperasEntreTentativas.length` novas tentativas para falha
+   * transitória (rede, timeout, 429, 5xx). Handshake recusado e 401/403 não são
+   * repetidos: tentar de novo não muda o certificado.
+   */
+  private async requisitarComNovaTentativa(
+    url: string,
+    agente: https.Agent,
+    companyId: string,
+  ): Promise<RespostaHttp> {
+    const total = this.esperasEntreTentativas.length + 1;
+    for (let tentativa = 1; ; tentativa++) {
+      let resposta: RespostaHttp | null = null;
+      let falha: unknown = null;
+      try {
+        resposta = await this.requisitar(url, agente, env.ADN_TIMEOUT_MS);
+      } catch (err) {
+        falha = err;
+      }
+
+      const transitoria = resposta ? statusTransitorio(resposta.status) : falhaTransitoria(falha);
+      if (resposta && !transitoria) return resposta;
+
+      const detalhe = resposta
+        ? `HTTP ${resposta.status}`
+        : `${(falha as NodeJS.ErrnoException)?.code ?? ''} ${(falha as Error)?.message ?? String(falha)}`.trim();
+      const ultima = !transitoria || tentativa >= total;
+      logger.warn(
+        { companyId, url, tentativa, total, detalhe, desiste: ultima },
+        'Falha na consulta ao Portal Nacional (ADN)',
+      );
+
+      if (ultima) {
+        if (resposta) return resposta; // 429/5xx persistente: quem chama monta a mensagem
+        throw traduzirFalha(falha, transitoria ? total : 1);
+      }
+      await espera(this.esperasEntreTentativas[tentativa - 1]);
     }
   }
 }
@@ -185,7 +243,7 @@ export function lerLote(corpo: string): AdnDocumento[] {
     }));
 }
 
-function traduzirFalha(err: unknown): IntegrationError {
+function traduzirFalha(err: unknown, tentativas = 1): IntegrationError {
   const e = err as NodeJS.ErrnoException;
   const detalhe = `${e?.code ?? ''} ${e?.message ?? String(err)}`.trim();
   if (ERRO_TLS.test(detalhe)) {
@@ -194,5 +252,9 @@ function traduzirFalha(err: unknown): IntegrationError {
       'ADN_AUTH',
     );
   }
-  return new IntegrationError(`Falha de comunicação com o Portal Nacional: ${detalhe}`, 'ADN_REDE');
+  const sufixo = tentativas > 1 ? ` (${tentativas} tentativas)` : '';
+  return new IntegrationError(
+    `Falha de comunicação com o Portal Nacional${sufixo}: ${detalhe}`,
+    'ADN_REDE',
+  );
 }

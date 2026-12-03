@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
+import { rootCertificates } from 'node:tls';
 
 import axios, { AxiosInstance } from 'axios';
 import { XMLParser } from 'fast-xml-parser';
@@ -192,7 +193,8 @@ export class SefazSoapClient {
 
     // SEFAZ usa cadeia ICP-Brasil que NÃO vem no trust store padrão do Node. Política:
     //  1) Se `NFE_TLS_CA_BUNDLE` apontar para um arquivo PEM com as ACs ICP-Brasil,
-    //     usamos validação estrita com esse bundle — caminho recomendado para produção.
+    //     usamos validação estrita com esse bundle SOMADO às raízes padrão do Node
+    //     (ver `loadCaBundle`) — caminho recomendado para produção.
     //     Como obter: baixe o bundle público (ITI/Serpro disponibilizam) e monte
     //     o arquivo no container em `/app/certs/icp-brasil.pem` ou similar.
     //  2) Sem bundle e em HOMOLOGAÇÃO: relaxamos `rejectUnauthorized` — ambiente
@@ -243,8 +245,14 @@ export class SefazSoapClient {
     try {
       const content = readFileSync(path, 'utf8');
       logger.info({ path, bytes: content.length }, 'Bundle ICP-Brasil carregado para mTLS SEFAZ');
-      SefazSoapClient.cachedCaBundle = content;
-      return content;
+      // `ca` SUBSTITUI o trust store do Node em vez de somar. Nem todo webservice fiscal
+      // usa cadeia ICP-Brasil: o Ambiente Nacional (www1.nfe.fazenda.gov.br, Distribuição
+      // DF-e) usa AC SERPRO sob a GlobalSign Root R46, que só existe nas raízes padrão.
+      // Só com o bundle, a consulta falhava com "unable to get local issuer certificate".
+      // Confia nos dois conjuntos: raízes públicas do Node + ACs ICP-Brasil.
+      const combinado = [...rootCertificates, content].join(String.fromCharCode(10));
+      SefazSoapClient.cachedCaBundle = combinado;
+      return combinado;
     } catch (err) {
       logger.error(
         { path, err: (err as Error).message },

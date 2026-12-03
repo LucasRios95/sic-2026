@@ -76,7 +76,9 @@ describe('lerLote (ADN)', () => {
 });
 
 describe('AdnDistribuicaoService.paginas', () => {
-  function makeService(respostas: Array<{ status: number; corpo: string }>) {
+  type Passo = { status: number; corpo: string } | Error;
+
+  function makeService(respostas: Passo[]) {
     const accessor = {
       retrieve: vi.fn(async () => ({ content: Buffer.from(''), password: '', metadata: {} })),
     } as unknown as CertificateAccessor;
@@ -86,9 +88,12 @@ describe('AdnDistribuicaoService.paginas', () => {
     });
     const service = new AdnDistribuicaoService(accessor);
     const urls: string[] = [];
+    service.esperasEntreTentativas = [0, 0];
     service.requisitar = vi.fn(async (url: string, _agente: https.Agent) => {
       urls.push(url);
-      return respostas.shift() ?? { status: 404, corpo: '' };
+      const passo = respostas.shift() ?? { status: 404, corpo: '' };
+      if (passo instanceof Error) throw passo;
+      return passo;
     });
     return { service, urls };
   }
@@ -131,5 +136,48 @@ describe('AdnDistribuicaoService.paginas', () => {
   it('403 vira erro de certificado', async () => {
     const { service } = makeService([{ status: 403, corpo: '' }]);
     await expect(coletar(service, 0n)).rejects.toThrow(/recusou o certificado/);
+  });
+
+  const umLote = {
+    status: 200,
+    corpo: JSON.stringify({
+      StatusProcessamento: 'DOCUMENTOS_LOCALIZADOS',
+      LoteDFe: [{ NSU: 7, TipoDocumento: 'NFSE', ArquivoXml: gz('<NFSe/>') }],
+    }),
+  };
+  const erroRede = (code: string) => Object.assign(new Error(`socket ${code}`), { code });
+
+  it('repete a mesma página após queda de conexão e 503', async () => {
+    const { service, urls } = makeService([erroRede('ECONNRESET'), { status: 503, corpo: '' }, umLote]);
+
+    const paginas = await coletar(service, 0n);
+
+    expect(paginas.map((p) => p.ultimoNsu)).toEqual(['7']);
+    expect(urls.slice(0, 3).every((u) => u.includes('/DFe/0?'))).toBe(true);
+  });
+
+  it('desiste após 3 tentativas com instabilidade persistente', async () => {
+    const { service, urls } = makeService([
+      { status: 503, corpo: '' },
+      { status: 502, corpo: '' },
+      { status: 504, corpo: '' },
+    ]);
+    await expect(coletar(service, 0n)).rejects.toThrow(/instável \(HTTP 504 em 3 tentativas\)/);
+    expect(urls).toHaveLength(3);
+  });
+
+  it('timeout repetido vira erro de comunicação com o número de tentativas', async () => {
+    const { service } = makeService([erroRede('ETIMEDOUT'), erroRede('ETIMEDOUT'), erroRede('ETIMEDOUT')]);
+    await expect(coletar(service, 0n)).rejects.toThrow(/3 tentativas/);
+  });
+
+  it('não repete handshake recusado nem 403', async () => {
+    const tls = makeService([erroRede('ERR_SSL_TLSV1_ALERT_UNKNOWN_CA')]);
+    await expect(coletar(tls.service, 0n)).rejects.toThrow(/handshake/);
+    expect(tls.urls).toHaveLength(1);
+
+    const auth = makeService([{ status: 403, corpo: '' }]);
+    await expect(coletar(auth.service, 0n)).rejects.toThrow(/recusou o certificado/);
+    expect(auth.urls).toHaveLength(1);
   });
 });
