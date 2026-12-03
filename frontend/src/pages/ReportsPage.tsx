@@ -1,5 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, Download, Loader2, Search } from 'lucide-react';
+import {
+  BarChart3,
+  Download,
+  Loader2,
+  type LucideIcon,
+  Search,
+  ShoppingCart,
+  TrendingUp,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -17,41 +25,104 @@ import { Card } from '@/shared/components/ui/Card';
 import { Input } from '@/shared/components/ui/Input';
 import { Label } from '@/shared/components/ui/Label';
 
-const REPORTS: Array<{ type: ReportType; label: string; description: string }> = [
+type ReportGroup = 'vendas' | 'compras' | 'fiscal';
+
+const GROUPS: Array<{ key: ReportGroup; label: string; icon: LucideIcon }> = [
+  { key: 'vendas', label: 'Vendas', icon: TrendingUp },
+  { key: 'compras', label: 'Compras', icon: ShoppingCart },
+  { key: 'fiscal', label: 'Fiscal e gerencial', icon: BarChart3 },
+];
+
+const REPORTS: Array<{
+  type: ReportType;
+  group: ReportGroup;
+  label: string;
+  description: string;
+}> = [
   {
     type: 'vendas-produto',
-    label: 'Vendas por produto',
-    description: 'Quantidade e valor vendidos de cada produto no período.',
+    group: 'vendas',
+    label: 'Por produto',
+    description: 'Quantidade, preço médio e valor vendidos de cada produto.',
   },
   {
-    type: 'faturamento',
-    label: 'Faturamento',
-    description: 'Vendas autorizadas por cliente e CFOP.',
+    type: 'vendas-nota',
+    group: 'vendas',
+    label: 'Por nota',
+    description: 'Cada NF-e de venda com seus tributos e total.',
+  },
+  {
+    type: 'vendas-cliente',
+    group: 'vendas',
+    label: 'Por cliente',
+    description: 'Total vendido a cada cliente no período.',
+  },
+  {
+    type: 'compras-nota',
+    group: 'compras',
+    label: 'Por nota',
+    description: 'Cada NF-e de compra recebida com seus tributos e total.',
+  },
+  {
+    type: 'compras-fornecedor',
+    group: 'compras',
+    label: 'Por fornecedor',
+    description: 'Total comprado de cada fornecedor no período.',
+  },
+  {
+    type: 'compras-produto',
+    group: 'compras',
+    label: 'Por produto',
+    description: 'Quantidade, preço médio e custo de cada item comprado.',
+  },
+  {
+    type: 'notas-emitidas',
+    group: 'fiscal',
+    label: 'Notas emitidas',
+    description: 'Todas as NF-e autorizadas, com os totais e tributos de cada uma.',
   },
   {
     type: 'apuracao',
+    group: 'fiscal',
     label: 'Apuração',
     description: 'Totais de ICMS, ST, IPI, PIS, COFINS, IBS, CBS e IS.',
   },
   {
+    type: 'faturamento',
+    group: 'fiscal',
+    label: 'Faturamento',
+    description: 'NF-e autorizadas por cliente e CFOP.',
+  },
+  {
     type: 'entradas',
-    label: 'Entradas',
-    description: 'Documentos recebidos por fornecedor e status.',
+    group: 'fiscal',
+    label: 'Documentos recebidos',
+    description: 'DF-e recebidos por emitente e situação.',
   },
   {
     type: 'rankings',
+    group: 'fiscal',
     label: 'Rankings',
     description: 'Produtos e clientes por valor no período.',
   },
 ];
 
-type ColumnFormat = 'text' | 'integer' | 'money' | 'quantity' | 'percent';
+type ColumnFormat = 'text' | 'integer' | 'money' | 'quantity' | 'percent' | 'document';
 
 interface ReportColumn {
   key: string;
   label: string;
   format?: ColumnFormat;
 }
+
+const TRIBUTOS_NOTA: ReportColumn[] = [
+  { key: 'baseIcms', label: 'Base ICMS', format: 'money' },
+  { key: 'valorIcms', label: 'ICMS', format: 'money' },
+  { key: 'valorIcmsSt', label: 'ICMS-ST', format: 'money' },
+  { key: 'valorIpi', label: 'IPI', format: 'money' },
+  { key: 'valorPis', label: 'PIS', format: 'money' },
+  { key: 'valorCofins', label: 'COFINS', format: 'money' },
+];
 
 /**
  * Colunas com ordem, rótulo e formato fixos. Relatório sem entrada aqui cai no modo
@@ -70,25 +141,172 @@ const COLUMNS: Partial<Record<ReportType, ReportColumn[]>> = {
     { key: 'valorBruto', label: 'Valor bruto', format: 'money' },
     { key: 'descontos', label: 'Descontos', format: 'money' },
     { key: 'valorLiquido', label: 'Valor líquido', format: 'money' },
+    { key: 'valorIcmsSt', label: 'ICMS-ST', format: 'money' },
+    { key: 'valorIpi', label: 'IPI', format: 'money' },
+    { key: 'totalNota', label: 'Total NF-e', format: 'money' },
     { key: 'participacao', label: '% do total', format: 'percent' },
     { key: 'ultimaVenda', label: 'Última venda' },
+  ],
+  'vendas-nota': [
+    { key: 'numero', label: 'Nº' },
+    { key: 'serie', label: 'Série' },
+    { key: 'data', label: 'Emissão' },
+    { key: 'cliente', label: 'Cliente' },
+    { key: 'cnpjCpf', label: 'CNPJ/CPF', format: 'document' },
+    { key: 'uf', label: 'UF' },
+    { key: 'cfops', label: 'CFOP' },
+    ...TRIBUTOS_NOTA,
+    { key: 'valorIbs', label: 'IBS', format: 'money' },
+    { key: 'valorCbs', label: 'CBS', format: 'money' },
+    { key: 'valorProdutos', label: 'Produtos', format: 'money' },
+    { key: 'descontos', label: 'Descontos', format: 'money' },
+    { key: 'totalNota', label: 'Total NF-e', format: 'money' },
+  ],
+  'vendas-cliente': [
+    { key: 'posicao', label: '#', format: 'integer' },
+    { key: 'cliente', label: 'Cliente' },
+    { key: 'cnpjCpf', label: 'CNPJ/CPF', format: 'document' },
+    { key: 'uf', label: 'UF' },
+    { key: 'notas', label: 'Notas', format: 'integer' },
+    { key: 'valorProdutos', label: 'Produtos', format: 'money' },
+    { key: 'descontos', label: 'Descontos', format: 'money' },
+    { key: 'valorLiquido', label: 'Valor líquido', format: 'money' },
+    { key: 'valorIcmsSt', label: 'ICMS-ST', format: 'money' },
+    { key: 'valorIpi', label: 'IPI', format: 'money' },
+    { key: 'totalNota', label: 'Total NF-e', format: 'money' },
+    { key: 'participacao', label: '% do total', format: 'percent' },
+    { key: 'ultimaVenda', label: 'Última venda' },
+  ],
+  'notas-emitidas': [
+    { key: 'numero', label: 'Nº' },
+    { key: 'serie', label: 'Série' },
+    { key: 'data', label: 'Emissão' },
+    { key: 'tipo', label: 'Tipo' },
+    { key: 'natureza', label: 'Natureza da operação' },
+    { key: 'cfops', label: 'CFOP' },
+    { key: 'destinatario', label: 'Destinatário' },
+    { key: 'cnpjCpf', label: 'CNPJ/CPF', format: 'document' },
+    ...TRIBUTOS_NOTA,
+    { key: 'valorIbs', label: 'IBS', format: 'money' },
+    { key: 'valorCbs', label: 'CBS', format: 'money' },
+    { key: 'valorProdutos', label: 'Produtos', format: 'money' },
+    { key: 'valorTotal', label: 'Total NF-e', format: 'money' },
+  ],
+  'compras-nota': [
+    { key: 'numero', label: 'Nº' },
+    { key: 'serie', label: 'Série' },
+    { key: 'data', label: 'Emissão' },
+    { key: 'fornecedor', label: 'Fornecedor' },
+    { key: 'cnpj', label: 'CNPJ/CPF', format: 'document' },
+    { key: 'uf', label: 'UF' },
+    { key: 'cfops', label: 'CFOP' },
+    ...TRIBUTOS_NOTA,
+    { key: 'valorFrete', label: 'Frete', format: 'money' },
+    { key: 'valorDesconto', label: 'Desconto', format: 'money' },
+    { key: 'valorProdutos', label: 'Produtos', format: 'money' },
+    { key: 'valorTotal', label: 'Total NF-e', format: 'money' },
+    { key: 'xml', label: 'XML' },
+  ],
+  'compras-fornecedor': [
+    { key: 'posicao', label: '#', format: 'integer' },
+    { key: 'fornecedor', label: 'Fornecedor' },
+    { key: 'cnpj', label: 'CNPJ/CPF', format: 'document' },
+    { key: 'uf', label: 'UF' },
+    { key: 'notas', label: 'Notas', format: 'integer' },
+    { key: 'valorTotal', label: 'Valor comprado', format: 'money' },
+    { key: 'participacao', label: '% do total', format: 'percent' },
+    { key: 'ultimaCompra', label: 'Última compra' },
+  ],
+  'compras-produto': [
+    { key: 'posicao', label: '#', format: 'integer' },
+    { key: 'fornecedor', label: 'Fornecedor' },
+    { key: 'codigo', label: 'Cód. fornecedor' },
+    { key: 'descricao', label: 'Descrição' },
+    { key: 'ncm', label: 'NCM' },
+    { key: 'unidade', label: 'Un.' },
+    { key: 'notas', label: 'Notas', format: 'integer' },
+    { key: 'quantidade', label: 'Quantidade', format: 'quantity' },
+    { key: 'precoMedio', label: 'Preço médio', format: 'money' },
+    { key: 'valorProdutos', label: 'Produtos', format: 'money' },
+    { key: 'descontos', label: 'Descontos', format: 'money' },
+    { key: 'valorIcmsSt', label: 'ICMS-ST', format: 'money' },
+    { key: 'valorIpi', label: 'IPI', format: 'money' },
+    { key: 'valorFrete', label: 'Frete', format: 'money' },
+    { key: 'custoTotal', label: 'Custo total', format: 'money' },
+    { key: 'participacao', label: '% do total', format: 'percent' },
+    { key: 'ultimaCompra', label: 'Última compra' },
   ],
 };
 
 const TOTAL_LABELS: Record<string, string> = {
-  produtos: 'Produtos vendidos',
-  notas: 'Notas de venda',
+  produtos: 'Produtos',
+  notas: 'Notas',
   clientes: 'Clientes',
+  fornecedores: 'Fornecedores',
+  semXml: 'Notas sem XML completo',
   valorBruto: 'Valor bruto',
   descontos: 'Descontos',
   valorLiquido: 'Valor líquido',
+  baseIcms: 'Base ICMS',
+  valorIcms: 'ICMS',
+  valorIcmsSt: 'ICMS-ST',
+  valorIpi: 'IPI',
+  valorPis: 'PIS',
+  valorCofins: 'COFINS',
+  valorProdutos: 'Produtos',
+  valorTotal: 'Total NF-e',
+  totalNota: 'Total NF-e',
+  custoTotal: 'Custo total',
 };
+
+/** Rótulos de totais que mudam conforme o relatório. */
+const REPORT_TOTAL_LABELS: Partial<Record<ReportType, Record<string, string>>> = {
+  'vendas-produto': { produtos: 'Produtos vendidos', notas: 'Notas de venda' },
+  'vendas-nota': { notas: 'Notas de venda' },
+  'vendas-cliente': { notas: 'Notas de venda' },
+  'notas-emitidas': { notas: 'Notas emitidas' },
+  'compras-nota': { notas: 'Notas de compra' },
+  'compras-fornecedor': { notas: 'Notas de compra', valorTotal: 'Valor comprado' },
+  'compras-produto': {
+    produtos: 'Itens comprados',
+    notas: 'Notas com XML',
+    semXml: 'Notas fora (sem XML)',
+  },
+};
+
+const TOTAL_NFE_NOTA =
+  'Total NF-e = produtos − desconto + ICMS-ST + IPI + frete, seguro e outras despesas do item.';
+
+const CRITERIO_VENDA =
+  'NF-e autorizadas de saída, finalidade normal e CFOP de venda. Bonificações, remessas, ' +
+  'transferências e devoluções não entram.';
+
+const CRITERIO_COMPRA =
+  'NF-e (modelo 55) recebidas contra o CNPJ da empresa, fora as devolvidas e as manifestadas ' +
+  'como desconhecidas ou operação não realizada.';
 
 const REPORT_NOTES: Partial<Record<ReportType, string>> = {
   'vendas-produto':
-    'NF-e autorizadas de saída, finalidade normal e CFOP de venda. Bonificações, remessas, ' +
-    'transferências e devoluções não entram. Produto vendido em unidades diferentes aparece ' +
-    'em uma linha por unidade.',
+    `${CRITERIO_VENDA} Produto vendido em unidades diferentes aparece em uma linha por ` +
+    `unidade. ${TOTAL_NFE_NOTA}`,
+  'vendas-nota':
+    `${CRITERIO_VENDA} Numa nota que mistura venda e bonificação, só os itens de venda ` +
+    `entram nos valores. ${TOTAL_NFE_NOTA}`,
+  'vendas-cliente': `${CRITERIO_VENDA} ${TOTAL_NFE_NOTA}`,
+  'notas-emitidas':
+    'Todas as NF-e autorizadas emitidas pela empresa — vendas, remessas, bonificações, ' +
+    'devoluções e notas de entrada — com os totais do cabeçalho da nota. Canceladas e ' +
+    'denegadas não entram.',
+  'compras-nota':
+    `${CRITERIO_COMPRA} Os tributos vêm do XML completo; nota só com o resumo da SEFAZ ` +
+    '("Só resumo") entra apenas pelo valor total — manifeste a ciência para baixar o XML. ' +
+    'O CFOP é o informado pelo fornecedor.',
+  'compras-fornecedor': `${CRITERIO_COMPRA} Usa o valor total de cada nota, então conta também as que ainda não têm XML completo.`,
+  'compras-produto':
+    `${CRITERIO_COMPRA} Só notas com XML completo. O item é o do fornecedor (código e ` +
+    'unidade dele): a nota de entrada não é vinculada ao cadastro de produtos, então o mesmo ' +
+    'item comprado de dois fornecedores aparece em duas linhas. Custo total = produtos − ' +
+    'desconto + ICMS-ST + IPI + frete, seguro e outras despesas do item.',
 };
 
 export function ReportsPage(): React.ReactElement {
@@ -146,26 +364,29 @@ export function ReportsPage(): React.ReactElement {
 
       <Card className="border-0 p-4">
         <div className="grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
-          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
-            {REPORTS.map((report) => (
-              <button
-                key={report.type}
-                type="button"
-                onClick={() => setType(report.type)}
-                className={`rounded-md border p-3 text-left transition-colors ${
-                  type === report.type
-                    ? 'border-primary bg-primary-soft text-foreground'
-                    : 'border-border hover:bg-muted'
-                }`}
-              >
-                <span className="flex items-center gap-2 text-sm font-semibold">
-                  <BarChart3 className="h-4 w-4" />
-                  {report.label}
+          <div className="space-y-3">
+            {GROUPS.map((group) => (
+              <div key={group.key} className="flex flex-wrap items-center gap-2">
+                <span className="flex w-40 shrink-0 items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <group.icon className="h-4 w-4" />
+                  {group.label}
                 </span>
-                <span className="mt-1 block text-xs text-muted-foreground">
-                  {report.description}
-                </span>
-              </button>
+                {REPORTS.filter((report) => report.group === group.key).map((report) => (
+                  <button
+                    key={report.type}
+                    type="button"
+                    title={report.description}
+                    onClick={() => setType(report.type)}
+                    className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ${
+                      type === report.type
+                        ? 'border-primary bg-primary-soft text-foreground'
+                        : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground'
+                    }`}
+                  >
+                    {report.label}
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
 
@@ -186,7 +407,7 @@ export function ReportsPage(): React.ReactElement {
         {Object.entries(query.data?.totals ?? {}).map(([key, value]) => (
           <Card key={key} className="border-0 p-4">
             <p className="text-xs font-medium uppercase text-muted-foreground">
-              {TOTAL_LABELS[key] ?? labelize(key)}
+              {REPORT_TOTAL_LABELS[type]?.[key] ?? TOTAL_LABELS[key] ?? labelize(key)}
             </p>
             <p className="mt-1 font-display text-2xl font-bold text-foreground">
               {formatValue(key, value)}
@@ -198,9 +419,10 @@ export function ReportsPage(): React.ReactElement {
       <Card className="border-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
-            <h2 className="text-sm font-semibold text-foreground">
-              {REPORTS.find((report) => report.type === type)?.label}
-            </h2>
+            <h2 className="text-sm font-semibold text-foreground">{reportTitle(type)}</h2>
+            <p className="text-xs text-muted-foreground">
+              {REPORTS.find((report) => report.type === type)?.description}
+            </p>
             <p className="text-xs text-muted-foreground">
               {visibleRows.length === rows.length
                 ? `${rows.length} linha(s)`
@@ -281,6 +503,14 @@ export function ReportsPage(): React.ReactElement {
   );
 }
 
+function reportTitle(type: ReportType): string {
+  const report = REPORTS.find((item) => item.type === type);
+  if (!report) return '';
+  if (report.group === 'fiscal') return report.label;
+  const group = GROUPS.find((item) => item.key === report.group)?.label ?? '';
+  return `${group} ${report.label.toLowerCase()}`;
+}
+
 /** Período padrão: o ano corrente inteiro (01/01 a 31/12). */
 function firstDayOfYear(): string {
   return `${new Date().getFullYear()}-01-01`;
@@ -299,7 +529,18 @@ function normalize(value: string): string {
 }
 
 function isNumeric(column: ReportColumn): boolean {
-  return column.format !== undefined && column.format !== 'text';
+  return column.format !== undefined && column.format !== 'text' && column.format !== 'document';
+}
+
+function formatDocumento(value: string): string {
+  const digits = value.replace(/\D/g, '');
+  if (digits.length === 14) {
+    return digits.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+  }
+  if (digits.length === 11) {
+    return digits.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+  }
+  return value;
 }
 
 function renderCell(column: ReportColumn, value: string | number | null | undefined): string {
@@ -312,6 +553,8 @@ function renderCell(column: ReportColumn, value: string | number | null | undefi
       return formatQuantidade(value, String(value));
     case 'percent':
       return formatPercent(value, String(value));
+    case 'document':
+      return formatDocumento(String(value));
     case 'integer':
     case 'text':
       return String(value);

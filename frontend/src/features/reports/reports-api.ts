@@ -10,6 +10,12 @@ function companyOrThrow(): string {
 
 export type ReportType =
   | 'vendas-produto'
+  | 'vendas-nota'
+  | 'vendas-cliente'
+  | 'notas-emitidas'
+  | 'compras-nota'
+  | 'compras-fornecedor'
+  | 'compras-produto'
   | 'faturamento'
   | 'apuracao'
   | 'entradas'

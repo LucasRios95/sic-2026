@@ -1,11 +1,28 @@
 import { injectable } from 'tsyringe';
+import type { ObjectLiteral, SelectQueryBuilder } from 'typeorm';
 
 import { DocumentStatus, FinalidadeNFe, TipoOperacao } from '@modules/NFe/domain/nfe-enums';
-import { ReceivedDocumentStatus } from '@modules/NFeRecepcao/domain/nfe-recepcao-enums';
+import {
+  ReceivedDocumentStatus,
+  TipoDFe,
+  TipoManifestacao,
+} from '@modules/NFeRecepcao/domain/nfe-recepcao-enums';
+import {
+  type CompraDocumento,
+  comprasPorNota,
+  comprasPorProduto,
+  lerCompras,
+} from '@modules/Reports/domain/comprasRelatorios';
 import { appDataSource } from '@shared/infra/typeorm/data-source';
 
 export type ReportType =
   | 'vendas-produto'
+  | 'vendas-nota'
+  | 'vendas-cliente'
+  | 'notas-emitidas'
+  | 'compras-nota'
+  | 'compras-fornecedor'
+  | 'compras-produto'
   | 'faturamento'
   | 'apuracao'
   | 'entradas'
@@ -13,6 +30,12 @@ export type ReportType =
 
 export const REPORT_TYPES: ReportType[] = [
   'vendas-produto',
+  'vendas-nota',
+  'vendas-cliente',
+  'notas-emitidas',
+  'compras-nota',
+  'compras-fornecedor',
+  'compras-produto',
   'faturamento',
   'apuracao',
   'entradas',
@@ -32,6 +55,21 @@ export const REPORT_TYPES: ReportType[] = [
  */
 export const CFOP_VENDA_REGEX =
   '^([567](10[1-9]|11[0-9]|12[0-3]|40[1-5]|65[1-6]|667)|7127)$';
+
+/**
+ * Parte do valor da nota que cabe ao item: produto − desconto + ST + IPI + frete +
+ * seguro + outras despesas. Numa nota só de venda, a soma bate com o vNF (fora FCP-ST
+ * e II, que não se aplicam às vendas do sistema).
+ */
+const ITEM_TOTAL_NOTA_SQL =
+  '(item.valor_total - item.valor_desconto + COALESCE(item.valor_icms_st, 0) + ' +
+  'COALESCE(item.valor_ipi, 0) + item.valor_frete + item.valor_seguro + item.valor_outros)';
+
+/** Soma que nunca volta nula, em texto para não perder casas (numeric → JS). */
+const soma = (expr: string): string => `COALESCE(SUM(${expr}), 0)::text`;
+
+const dataBr = (expr: string): string =>
+  `to_char(${expr} AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')`;
 
 interface IRequest {
   companyId: string;
@@ -54,6 +92,18 @@ export class GetReportUseCase {
     switch (request.type) {
       case 'vendas-produto':
         return this.vendasPorProduto(request);
+      case 'vendas-nota':
+        return this.vendasPorNota(request);
+      case 'vendas-cliente':
+        return this.vendasPorCliente(request);
+      case 'notas-emitidas':
+        return this.notasEmitidas(request);
+      case 'compras-nota':
+        return this.comprasNota(request);
+      case 'compras-fornecedor':
+        return this.comprasFornecedor(request);
+      case 'compras-produto':
+        return this.comprasProduto(request);
       case 'faturamento':
         return this.faturamento(request);
       case 'apuracao':
@@ -74,19 +124,7 @@ export class GetReportUseCase {
    * para não somar quantidades de unidades diferentes (CX e UN do mesmo produto).
    */
   private async vendasPorProduto(request: IRequest): Promise<ReportResponse> {
-    const base = appDataSource
-      .createQueryBuilder()
-      .from('nfe_items', 'item')
-      .innerJoin('nfes', 'nfe', 'nfe.id = item.nfe_id')
-      .where('nfe.company_id = :companyId', { companyId: request.companyId })
-      .andWhere('nfe.status = :status', { status: DocumentStatus.AUTHORIZED })
-      .andWhere('nfe.tipo_operacao = :saida', { saida: TipoOperacao.SAIDA })
-      .andWhere('nfe.finalidade = :normal', { normal: FinalidadeNFe.NORMAL })
-      .andWhere('item.cfop ~ :cfopVenda', { cfopVenda: CFOP_VENDA_REGEX })
-      .andWhere('nfe.dh_emissao BETWEEN :from AND :to', {
-        from: request.from,
-        to: request.to,
-      });
+    const base = this.itensDeVenda(request);
 
     const totals = await base
       .clone()
@@ -98,6 +136,7 @@ export class GetReportUseCase {
         'COALESCE(SUM(item.valor_total - item.valor_desconto), 0)::text',
         'valorLiquido',
       )
+      .addSelect(soma(ITEM_TOTAL_NOTA_SQL), 'totalNota')
       .getRawOne<Record<string, string | number>>();
 
     const valorLiquidoSql = 'COALESCE(SUM(item.valor_total - item.valor_desconto), 0)';
@@ -118,10 +157,10 @@ export class GetReportUseCase {
       .addSelect('COALESCE(SUM(item.valor_total), 0)::text', 'valorBruto')
       .addSelect('COALESCE(SUM(item.valor_desconto), 0)::text', 'descontos')
       .addSelect(`${valorLiquidoSql}::text`, 'valorLiquido')
-      .addSelect(
-        "to_char(MAX(nfe.dh_emissao) AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')",
-        'ultimaVenda',
-      )
+      .addSelect(soma('item.valor_icms_st'), 'valorIcmsSt')
+      .addSelect(soma('item.valor_ipi'), 'valorIpi')
+      .addSelect(soma(ITEM_TOTAL_NOTA_SQL), 'totalNota')
+      .addSelect(dataBr('MAX(nfe.dh_emissao)'), 'ultimaVenda')
       .groupBy("COALESCE(item.product_id::text, 'cod:' || item.codigo)")
       .addGroupBy('item.unidade_comercial')
       .orderBy(valorLiquidoSql, 'DESC')
@@ -138,6 +177,283 @@ export class GetReportUseCase {
     }));
 
     return this.response(request, { produtos: rows.length, ...(totals ?? {}) }, rows);
+  }
+
+  /**
+   * Itens de venda: NF-e autorizada, de saída, finalidade normal e CFOP de venda.
+   * Base comum dos relatórios de vendas (por produto, por nota e por cliente).
+   */
+  private itensDeVenda(request: IRequest): SelectQueryBuilder<ObjectLiteral> {
+    return appDataSource
+      .createQueryBuilder()
+      .from('nfe_items', 'item')
+      .innerJoin('nfes', 'nfe', 'nfe.id = item.nfe_id')
+      .where('nfe.company_id = :companyId', { companyId: request.companyId })
+      .andWhere('nfe.status = :status', { status: DocumentStatus.AUTHORIZED })
+      .andWhere('nfe.tipo_operacao = :saida', { saida: TipoOperacao.SAIDA })
+      .andWhere('nfe.finalidade = :normal', { normal: FinalidadeNFe.NORMAL })
+      .andWhere('item.cfop ~ :cfopVenda', { cfopVenda: CFOP_VENDA_REGEX })
+      .andWhere('nfe.dh_emissao BETWEEN :from AND :to', {
+        from: request.from,
+        to: request.to,
+      });
+  }
+
+  /**
+   * Vendas por nota (o "Faturamento" do SIC WEB): uma linha por NF-e de venda, com os
+   * tributos somados só dos itens de venda. Numa nota que mistura venda e bonificação,
+   * a bonificação fica de fora, como no relatório por produto.
+   */
+  private async vendasPorNota(request: IRequest): Promise<ReportResponse> {
+    const base = this.itensDeVenda(request).leftJoin(
+      'customers',
+      'customer',
+      'customer.id = nfe.customer_id',
+    );
+
+    const totals = await base
+      .clone()
+      .select('COUNT(DISTINCT nfe.id)::int', 'notas')
+      .addSelect(soma('item.base_icms'), 'baseIcms')
+      .addSelect(soma('item.valor_icms'), 'valorIcms')
+      .addSelect(soma('item.valor_icms_st'), 'valorIcmsSt')
+      .addSelect(soma('item.valor_ipi'), 'valorIpi')
+      .addSelect(soma('item.valor_pis'), 'valorPis')
+      .addSelect(soma('item.valor_cofins'), 'valorCofins')
+      .addSelect(soma('item.valor_total - item.valor_desconto'), 'valorLiquido')
+      .addSelect(soma(ITEM_TOTAL_NOTA_SQL), 'totalNota')
+      .getRawOne<Record<string, string | number>>();
+
+    const rows = await base
+      .clone()
+      .select('nfe.numero::text', 'numero')
+      .addSelect('nfe.serie', 'serie')
+      .addSelect(dataBr('nfe.dh_emissao'), 'data')
+      .addSelect("COALESCE(customer.nome_razao, 'Sem cliente vinculado')", 'cliente')
+      .addSelect('customer.cnpj_cpf', 'cnpjCpf')
+      .addSelect('customer.uf', 'uf')
+      .addSelect("string_agg(DISTINCT item.cfop, ', ' ORDER BY item.cfop)", 'cfops')
+      .addSelect(soma('item.base_icms'), 'baseIcms')
+      .addSelect(soma('item.valor_icms'), 'valorIcms')
+      .addSelect(soma('item.valor_icms_st'), 'valorIcmsSt')
+      .addSelect(soma('item.valor_ipi'), 'valorIpi')
+      .addSelect(soma('item.valor_pis'), 'valorPis')
+      .addSelect(soma('item.valor_cofins'), 'valorCofins')
+      .addSelect(soma('item.valor_ibs'), 'valorIbs')
+      .addSelect(soma('item.valor_cbs'), 'valorCbs')
+      .addSelect(soma('item.valor_total'), 'valorProdutos')
+      .addSelect(soma('item.valor_desconto'), 'descontos')
+      .addSelect(soma(ITEM_TOTAL_NOTA_SQL), 'totalNota')
+      .groupBy('nfe.id')
+      .addGroupBy('customer.id')
+      .orderBy('nfe.dh_emissao', 'ASC')
+      .addOrderBy('nfe.numero', 'ASC')
+      .getRawMany<Record<string, string | number | null>>();
+
+    return this.response(request, totals ?? {}, rows);
+  }
+
+  /** Vendas por cliente: total vendido a cada destinatário no período. */
+  private async vendasPorCliente(request: IRequest): Promise<ReportResponse> {
+    const base = this.itensDeVenda(request).leftJoin(
+      'customers',
+      'customer',
+      'customer.id = nfe.customer_id',
+    );
+
+    const totals = await base
+      .clone()
+      .select('COUNT(DISTINCT nfe.customer_id)::int', 'clientes')
+      .addSelect('COUNT(DISTINCT nfe.id)::int', 'notas')
+      .addSelect(soma('item.valor_total - item.valor_desconto'), 'valorLiquido')
+      .addSelect(soma(ITEM_TOTAL_NOTA_SQL), 'totalNota')
+      .getRawOne<Record<string, string | number>>();
+
+    const totalNotaSql = soma(ITEM_TOTAL_NOTA_SQL).replace('::text', '');
+    const clientes = await base
+      .clone()
+      .select("COALESCE(customer.nome_razao, 'Sem cliente vinculado')", 'cliente')
+      .addSelect('customer.cnpj_cpf', 'cnpjCpf')
+      .addSelect('customer.uf', 'uf')
+      .addSelect('COUNT(DISTINCT nfe.id)::int', 'notas')
+      .addSelect(soma('item.valor_total'), 'valorProdutos')
+      .addSelect(soma('item.valor_desconto'), 'descontos')
+      .addSelect(soma('item.valor_total - item.valor_desconto'), 'valorLiquido')
+      .addSelect(soma('item.valor_icms_st'), 'valorIcmsSt')
+      .addSelect(soma('item.valor_ipi'), 'valorIpi')
+      .addSelect(`${totalNotaSql}::text`, 'totalNota')
+      .addSelect(dataBr('MAX(nfe.dh_emissao)'), 'ultimaVenda')
+      .groupBy('customer.id')
+      .orderBy(totalNotaSql, 'DESC')
+      .getRawMany<Record<string, string | number | null>>();
+
+    const totalGeral = Number(totals?.totalNota ?? 0);
+    const rows = clientes.map((row, index) => ({
+      posicao: index + 1,
+      ...row,
+      participacao:
+        totalGeral > 0 ? ((Number(row.totalNota ?? 0) / totalGeral) * 100).toFixed(2) : '0.00',
+    }));
+
+    return this.response(request, totals ?? {}, rows);
+  }
+
+  /**
+   * Notas emitidas (o "NFe totais" do SIC WEB): toda NF-e autorizada no período, de
+   * entrada ou saída, com os totais do cabeçalho da nota.
+   */
+  private async notasEmitidas(request: IRequest): Promise<ReportResponse> {
+    const base = appDataSource
+      .createQueryBuilder()
+      .from('nfes', 'nfe')
+      .leftJoin('customers', 'customer', 'customer.id = nfe.customer_id')
+      .where('nfe.company_id = :companyId', { companyId: request.companyId })
+      .andWhere('nfe.status = :status', { status: DocumentStatus.AUTHORIZED })
+      .andWhere('nfe.dh_emissao BETWEEN :from AND :to', {
+        from: request.from,
+        to: request.to,
+      });
+
+    const totals = await base
+      .clone()
+      .select('COUNT(*)::int', 'notas')
+      .addSelect(soma('nfe.valor_icms'), 'valorIcms')
+      .addSelect(soma('nfe.valor_icms_st'), 'valorIcmsSt')
+      .addSelect(soma('nfe.valor_ipi'), 'valorIpi')
+      .addSelect(soma('nfe.valor_produtos'), 'valorProdutos')
+      .addSelect(soma('nfe.valor_total'), 'valorTotal')
+      .getRawOne<Record<string, string | number>>();
+
+    const rows = await base
+      .clone()
+      .select('nfe.numero::text', 'numero')
+      .addSelect('nfe.serie', 'serie')
+      .addSelect(dataBr('nfe.dh_emissao'), 'data')
+      .addSelect(
+        `CASE nfe.tipo_operacao WHEN '${TipoOperacao.ENTRADA}' THEN 'Entrada' ELSE 'Saída' END`,
+        'tipo',
+      )
+      .addSelect('nfe.natureza_operacao', 'natureza')
+      .addSelect(
+        "(SELECT string_agg(DISTINCT i.cfop, ', ' ORDER BY i.cfop) FROM nfe_items i WHERE i.nfe_id = nfe.id)",
+        'cfops',
+      )
+      .addSelect("COALESCE(customer.nome_razao, 'Sem destinatário vinculado')", 'destinatario')
+      .addSelect('customer.cnpj_cpf', 'cnpjCpf')
+      .addSelect('nfe.base_icms::text', 'baseIcms')
+      .addSelect('nfe.valor_icms::text', 'valorIcms')
+      .addSelect('nfe.valor_icms_st::text', 'valorIcmsSt')
+      .addSelect('nfe.valor_ipi::text', 'valorIpi')
+      .addSelect('nfe.valor_pis::text', 'valorPis')
+      .addSelect('nfe.valor_cofins::text', 'valorCofins')
+      .addSelect('nfe.valor_ibs::text', 'valorIbs')
+      .addSelect('nfe.valor_cbs::text', 'valorCbs')
+      .addSelect('nfe.valor_produtos::text', 'valorProdutos')
+      .addSelect('nfe.valor_total::text', 'valorTotal')
+      .orderBy('nfe.dh_emissao', 'ASC')
+      .addOrderBy('nfe.numero', 'ASC')
+      .getRawMany<Record<string, string | number | null>>();
+
+    return this.response(request, totals ?? {}, rows);
+  }
+
+  /**
+   * NF-e de compra no período: modelo 55 recebida contra o CNPJ da empresa, fora as
+   * devolvidas e as que a empresa manifestou como desconhecidas ou não realizadas.
+   */
+  private async notasDeCompra(request: IRequest): Promise<CompraDocumento[]> {
+    const query = this.comprasBase(request)
+      .select('doc.id', 'id')
+      .addSelect('doc.numero', 'numero')
+      .addSelect('doc.serie', 'serie')
+      .addSelect(dataBr('doc.dh_emissao'), 'data')
+      .addSelect('doc.dh_emissao', 'dhEmissao')
+      .addSelect('doc.emitente_nome', 'fornecedor')
+      .addSelect('doc.emitente_cnpj', 'cnpj')
+      .addSelect('doc.emitente_uf', 'uf')
+      .addSelect('doc.status', 'status')
+      .addSelect('doc.valor_total::text', 'valorTotal')
+      .addSelect('doc.xml_completo', 'xmlCompleto')
+      .orderBy('doc.dh_emissao', 'ASC')
+      .addOrderBy('doc.numero', 'ASC');
+
+    const docs = await query.getRawMany<CompraDocumento>();
+    return docs.map((doc) => ({ ...doc, dhEmissao: new Date(doc.dhEmissao) }));
+  }
+
+  private comprasBase(request: IRequest): SelectQueryBuilder<ObjectLiteral> {
+    return appDataSource
+      .createQueryBuilder()
+      .from('received_documents', 'doc')
+      .where('doc.company_id = :companyId', { companyId: request.companyId })
+      .andWhere('doc.tipo = :nfe', { nfe: TipoDFe.NFE_55 })
+      .andWhere('doc.status <> :devolvido', { devolvido: ReceivedDocumentStatus.DEVOLVIDO })
+      .andWhere(
+        'NOT EXISTS (SELECT 1 FROM dfe_manifestations m WHERE m.received_document_id = doc.id ' +
+          'AND m.status = :manifestada AND m.tipo IN (:...recusas))',
+        {
+          manifestada: DocumentStatus.AUTHORIZED,
+          recusas: [
+            TipoManifestacao.DESCONHECIMENTO_OPERACAO,
+            TipoManifestacao.OPERACAO_NAO_REALIZADA,
+          ],
+        },
+      )
+      .andWhere('doc.dh_emissao BETWEEN :from AND :to', {
+        from: request.from,
+        to: request.to,
+      });
+  }
+
+  /** Compras por nota: tributos e totais lidos do XML de cada NF-e recebida. */
+  private async comprasNota(request: IRequest): Promise<ReportResponse> {
+    const { totals, rows } = comprasPorNota(lerCompras(await this.notasDeCompra(request)));
+    return this.response(request, totals, rows);
+  }
+
+  /** Compras por produto: itens dos XMLs agrupados por fornecedor + código + unidade. */
+  private async comprasProduto(request: IRequest): Promise<ReportResponse> {
+    const { totals, rows } = comprasPorProduto(
+      lerCompras(await this.notasDeCompra(request)),
+    );
+    return this.response(request, totals, rows);
+  }
+
+  /**
+   * Compras por fornecedor: usa só o cabeçalho (valor total da nota), então conta
+   * também as notas que ainda não têm XML completo.
+   */
+  private async comprasFornecedor(request: IRequest): Promise<ReportResponse> {
+    const base = this.comprasBase(request);
+
+    const totals = await base
+      .clone()
+      .select('COUNT(DISTINCT doc.emitente_cnpj)::int', 'fornecedores')
+      .addSelect('COUNT(*)::int', 'notas')
+      .addSelect(soma('doc.valor_total'), 'valorTotal')
+      .getRawOne<Record<string, string | number>>();
+
+    const fornecedores = await base
+      .clone()
+      .select('MAX(doc.emitente_nome)', 'fornecedor')
+      .addSelect('doc.emitente_cnpj', 'cnpj')
+      .addSelect('MAX(doc.emitente_uf)', 'uf')
+      .addSelect('COUNT(*)::int', 'notas')
+      .addSelect(soma('doc.valor_total'), 'valorTotal')
+      .addSelect(dataBr('MAX(doc.dh_emissao)'), 'ultimaCompra')
+      .groupBy('doc.emitente_cnpj')
+      .orderBy('SUM(doc.valor_total)', 'DESC')
+      .getRawMany<Record<string, string | number | null>>();
+
+    const totalGeral = Number(totals?.valorTotal ?? 0);
+    const rows = fornecedores.map((row, index) => ({
+      posicao: index + 1,
+      ...row,
+      participacao:
+        totalGeral > 0 ? ((Number(row.valorTotal ?? 0) / totalGeral) * 100).toFixed(2) : '0.00',
+    }));
+
+    return this.response(request, totals ?? {}, rows);
   }
 
   private async faturamento(request: IRequest): Promise<ReportResponse> {
