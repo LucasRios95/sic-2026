@@ -5,6 +5,7 @@ import { CreateProductController } from '@modules/Products/useCases/CreateProduc
 import { DeleteProductController } from '@modules/Products/useCases/DeleteProduct/DeleteProductController';
 import { GetProductController } from '@modules/Products/useCases/GetProduct/GetProductController';
 import { ListProductsController } from '@modules/Products/useCases/ListProducts/ListProductsController';
+import { ProductStructureController } from '@modules/Products/useCases/ProductStructure/ProductStructureController';
 import { ReplaceCurrentTaxRuleController } from '@modules/Products/useCases/ReplaceCurrentTaxRule/ReplaceCurrentTaxRuleController';
 import { UpdateProductController } from '@modules/Products/useCases/UpdateProduct/UpdateProductController';
 import { requireAuth } from '@shared/infra/http/middlewares/requireAuth';
@@ -15,9 +16,12 @@ import { validate } from '@shared/infra/http/middlewares/validate';
 import {
   createProductSchema,
   listProductsQuerySchema,
+  listSupplierLinksQuerySchema,
   productTaxRuleSchema,
+  replaceComponentsSchema,
   replaceCurrentTaxRuleSchema,
   updateProductSchema,
+  upsertSupplierLinkSchema,
 } from '../validators/productValidators';
 
 export const productsRoutes = Router();
@@ -29,8 +33,29 @@ const get = new GetProductController();
 const remove = new DeleteProductController();
 const addRule = new AddProductTaxRuleController();
 const replaceCurrentRule = new ReplaceCurrentTaxRuleController();
+const structure = new ProductStructureController();
 
 productsRoutes.use(requireAuth, tenantContext({ required: true }));
+
+// Vínculos produto do fornecedor → produto do cadastro. Antes de `/:id` para o
+// "supplier-links" não ser lido como id de produto.
+productsRoutes.get(
+  '/supplier-links',
+  requirePermission('catalog.read', 'admin.full'),
+  validate({ query: listSupplierLinksQuerySchema }),
+  (req, res) => structure.listLinks(req, res),
+);
+productsRoutes.put(
+  '/supplier-links',
+  requirePermission('catalog.write', 'admin.full'),
+  validate({ body: upsertSupplierLinkSchema }),
+  (req, res) => structure.upsertLink(req, res),
+);
+productsRoutes.delete(
+  '/supplier-links/:linkId',
+  requirePermission('catalog.write', 'admin.full'),
+  (req, res) => structure.deleteLink(req, res),
+);
 
 productsRoutes.get(
   '/',
@@ -75,4 +100,15 @@ productsRoutes.put(
   requirePermission('tax-rule.write', 'catalog.write', 'admin.full'),
   validate({ body: replaceCurrentTaxRuleSchema }),
   (req, res) => replaceCurrentRule.handle(req, res),
+);
+
+// Ficha técnica: componentes e quantidade por unidade do produto.
+productsRoutes.get('/:id/components', requirePermission('catalog.read', 'admin.full'), (req, res) =>
+  structure.getComponents(req, res),
+);
+productsRoutes.put(
+  '/:id/components',
+  requirePermission('catalog.write', 'admin.full'),
+  validate({ body: replaceComponentsSchema }),
+  (req, res) => structure.replaceComponents(req, res),
 );

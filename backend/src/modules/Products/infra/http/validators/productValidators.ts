@@ -149,3 +149,37 @@ export const listProductsQuerySchema = z.object({
   limit: z.coerce.number().int().positive().max(200).optional(),
   offset: z.coerce.number().int().nonnegative().optional(),
 });
+
+// --- Ficha técnica e vínculo com o produto do fornecedor ---
+
+const quantidadePositiva = z
+  .string()
+  .regex(/^\d+(\.\d{1,6})?$/, 'Quantidade inválida (até 6 casas decimais)')
+  .refine((v) => Number(v) > 0, 'A quantidade deve ser maior que zero');
+
+export const replaceComponentsSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        componentId: z.string().uuid(),
+        quantidade: quantidadePositiva,
+      }),
+    )
+    .max(200),
+});
+
+export const upsertSupplierLinkSchema = z.object({
+  emitenteCnpj: z
+    .string()
+    .transform((v) => v.replace(/\D/g, ''))
+    .refine((v) => v.length === 14 || v.length === 11, 'CNPJ/CPF do fornecedor inválido'),
+  codigoFornecedor: z.string().trim().min(1).max(60),
+  descricaoFornecedor: z.string().trim().max(300).optional().nullable(),
+  unidadeFornecedor: z.string().trim().max(6).optional().nullable(),
+  productId: z.string().uuid(),
+  fatorConversao: quantidadePositiva.default('1'),
+});
+
+export const listSupplierLinksQuerySchema = z.object({
+  productId: z.string().uuid().optional(),
+});

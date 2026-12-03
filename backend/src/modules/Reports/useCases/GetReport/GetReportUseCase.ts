@@ -8,11 +8,19 @@ import {
   TipoManifestacao,
 } from '@modules/NFeRecepcao/domain/nfe-recepcao-enums';
 import {
+  chaveVinculo,
   type CompraDocumento,
   comprasPorNota,
   comprasPorProduto,
   lerCompras,
+  type VinculoProduto,
 } from '@modules/Reports/domain/comprasRelatorios';
+import {
+  type ComponenteFicha,
+  type MovimentoNota,
+  movimentoEstoque,
+  type ProdutoCadastro,
+} from '@modules/Reports/domain/estoqueRelatorio';
 import { appDataSource } from '@shared/infra/typeorm/data-source';
 
 export type ReportType =
@@ -23,6 +31,7 @@ export type ReportType =
   | 'compras-nota'
   | 'compras-fornecedor'
   | 'compras-produto'
+  | 'estoque'
   | 'faturamento'
   | 'apuracao'
   | 'entradas'
@@ -36,6 +45,7 @@ export const REPORT_TYPES: ReportType[] = [
   'compras-nota',
   'compras-fornecedor',
   'compras-produto',
+  'estoque',
   'faturamento',
   'apuracao',
   'entradas',
@@ -104,6 +114,8 @@ export class GetReportUseCase {
         return this.comprasFornecedor(request);
       case 'compras-produto':
         return this.comprasProduto(request);
+      case 'estoque':
+        return this.estoque(request);
       case 'faturamento':
         return this.faturamento(request);
       case 'apuracao':
@@ -413,9 +425,106 @@ export class GetReportUseCase {
 
   /** Compras por produto: itens dos XMLs agrupados por fornecedor + código + unidade. */
   private async comprasProduto(request: IRequest): Promise<ReportResponse> {
-    const { totals, rows } = comprasPorProduto(
-      lerCompras(await this.notasDeCompra(request)),
+    const [docs, vinculos] = await Promise.all([
+      this.notasDeCompra(request),
+      this.vinculosFornecedor(request.companyId),
+    ]);
+    const { totals, rows } = comprasPorProduto(lerCompras(docs), vinculos);
+    return this.response(request, totals, rows);
+  }
+
+  /** Vínculos item do fornecedor → produto do cadastro, por CNPJ|código. */
+  private async vinculosFornecedor(companyId: string): Promise<Map<string, VinculoProduto>> {
+    const links = await appDataSource
+      .createQueryBuilder()
+      .from('supplier_product_links', 'link')
+      .innerJoin('products', 'product', 'product.id = link.product_id')
+      .where('link.company_id = :companyId', { companyId })
+      .select('link.id', 'vinculoId')
+      .addSelect('link.emitente_cnpj', 'cnpj')
+      .addSelect('link.codigo_fornecedor', 'codigo')
+      .addSelect('link.product_id', 'productId')
+      .addSelect('product.codigo', 'produtoCodigo')
+      .addSelect('product.descricao', 'produtoDescricao')
+      .addSelect('product.unidade_comercial', 'produtoUnidade')
+      .addSelect('link.fator_conversao::text', 'fatorConversao')
+      .getRawMany<VinculoProduto & { cnpj: string; codigo: string }>();
+    return new Map(
+      links.map(({ cnpj, codigo, ...vinculo }) => [chaveVinculo(cnpj, codigo), vinculo]),
     );
+  }
+
+  /**
+   * Movimento de estoque do período (o "Relatório de Estoque" do SIC WEB): compras
+   * vinculadas, notas emitidas e consumo pela ficha técnica. Ver `movimentoEstoque`.
+   *
+   * Notas emitidas que movimentam estoque: autorizadas, finalidade normal ou devolução,
+   * item com produto do cadastro. Fora: simples faturamento (x922 — a mercadoria sai
+   * depois, na remessa) e serviço (x933).
+   */
+  private async estoque(request: IRequest): Promise<ReportResponse> {
+    const [docs, vinculos, movimentos, fichas] = await Promise.all([
+      this.notasDeCompra(request),
+      this.vinculosFornecedor(request.companyId),
+      appDataSource
+        .createQueryBuilder()
+        .from('nfe_items', 'item')
+        .innerJoin('nfes', 'nfe', 'nfe.id = item.nfe_id')
+        .where('nfe.company_id = :companyId', { companyId: request.companyId })
+        .andWhere('nfe.status = :status', { status: DocumentStatus.AUTHORIZED })
+        .andWhere('nfe.finalidade IN (:...finalidades)', {
+          finalidades: [FinalidadeNFe.NORMAL, FinalidadeNFe.DEVOLUCAO],
+        })
+        .andWhere('item.product_id IS NOT NULL')
+        .andWhere("item.cfop !~ '^[1-7](922|933)$'")
+        .andWhere('nfe.dh_emissao BETWEEN :from AND :to', {
+          from: request.from,
+          to: request.to,
+        })
+        .select('item.product_id', 'productId')
+        .addSelect('nfe.tipo_operacao', 'tipo')
+        .addSelect('item.unidade_comercial', 'unidade')
+        .addSelect('SUM(item.quantidade_comercial)::text', 'quantidade')
+        .groupBy('item.product_id')
+        .addGroupBy('nfe.tipo_operacao')
+        .addGroupBy('item.unidade_comercial')
+        .getRawMany<MovimentoNota>(),
+      appDataSource
+        .createQueryBuilder()
+        .from('product_components', 'pc')
+        .where('pc.company_id = :companyId', { companyId: request.companyId })
+        .select('pc.product_id', 'productId')
+        .addSelect('pc.component_id', 'componentId')
+        .addSelect('pc.quantidade::text', 'quantidade')
+        .getRawMany<ComponenteFicha>(),
+    ]);
+
+    const ids = new Set<string>([
+      ...Array.from(vinculos.values()).map((vinculo) => vinculo.productId),
+      ...movimentos.map((movimento) => movimento.productId),
+      ...fichas.flatMap((ficha) => [ficha.productId, ficha.componentId]),
+    ]);
+    const cadastro =
+      ids.size === 0
+        ? []
+        : await appDataSource
+            .createQueryBuilder()
+            .from('products', 'product')
+            .where('product.company_id = :companyId', { companyId: request.companyId })
+            .andWhere('product.id IN (:...ids)', { ids: Array.from(ids) })
+            .select('product.id', 'id')
+            .addSelect('product.codigo', 'codigo')
+            .addSelect('product.descricao', 'descricao')
+            .addSelect('product.unidade_comercial', 'unidade')
+            .getRawMany<ProdutoCadastro & { id: string }>();
+
+    const { totals, rows } = movimentoEstoque({
+      compras: lerCompras(docs),
+      vinculos,
+      movimentos,
+      fichas,
+      produtos: new Map(cadastro.map(({ id, ...produto }) => [id, produto])),
+    });
     return this.response(request, totals, rows);
   }
 

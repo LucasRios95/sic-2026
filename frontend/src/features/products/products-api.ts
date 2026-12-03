@@ -181,3 +181,75 @@ export async function deleteProduct(id: string): Promise<void> {
     companyId: selectedCompanyOrThrow(),
   });
 }
+
+// --- Ficha técnica e vínculo com o produto do fornecedor ---
+
+export interface ProductComponentItem {
+  id: string;
+  componentId: string;
+  codigo: string;
+  descricao: string;
+  unidade: string;
+  quantidade: string;
+}
+
+export async function getProductComponents(productId: string): Promise<ProductComponentItem[]> {
+  return api<ProductComponentItem[]>(`/products/${productId}/components`, {
+    companyId: selectedCompanyOrThrow(),
+  });
+}
+
+export async function replaceProductComponents(
+  productId: string,
+  items: Array<{ componentId: string; quantidade: string }>,
+): Promise<ProductComponentItem[]> {
+  return api<ProductComponentItem[]>(`/products/${productId}/components`, {
+    method: 'PUT',
+    body: { items },
+    companyId: selectedCompanyOrThrow(),
+  });
+}
+
+export interface SupplierLink {
+  id: string;
+  emitenteCnpj: string;
+  codigoFornecedor: string;
+  descricaoFornecedor: string | null;
+  unidadeFornecedor: string | null;
+  productId: string;
+  produtoCodigo: string;
+  produtoDescricao: string;
+  produtoUnidade: string;
+  fatorConversao: string;
+}
+
+export async function listSupplierLinks(filter: { productId?: string } = {}): Promise<SupplierLink[]> {
+  const params = new URLSearchParams();
+  if (filter.productId) params.set('productId', filter.productId);
+  const query = params.toString();
+  return api<SupplierLink[]>(`/products/supplier-links${query ? `?${query}` : ''}`, {
+    companyId: selectedCompanyOrThrow(),
+  });
+}
+
+export async function upsertSupplierLink(payload: {
+  emitenteCnpj: string;
+  codigoFornecedor: string;
+  descricaoFornecedor?: string | null;
+  unidadeFornecedor?: string | null;
+  productId: string;
+  fatorConversao: string;
+}): Promise<SupplierLink> {
+  return api<SupplierLink>('/products/supplier-links', {
+    method: 'PUT',
+    body: payload,
+    companyId: selectedCompanyOrThrow(),
+  });
+}
+
+export async function deleteSupplierLink(id: string): Promise<void> {
+  await api<void>(`/products/supplier-links/${id}`, {
+    method: 'DELETE',
+    companyId: selectedCompanyOrThrow(),
+  });
+}

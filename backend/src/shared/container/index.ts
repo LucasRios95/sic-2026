@@ -20,6 +20,7 @@ import { IReceivedDocumentRepository } from '@modules/NFeRecepcao/repositories/I
 import { INotificationRepository } from '@modules/Notifications/repositories/INotificationRepository';
 import { ISefazHealthStatusRepository } from '@modules/SefazHealth/repositories/ISefazHealthStatusRepository';
 import { IProductRepository } from '@modules/Products/repositories/IProductRepository';
+import { IProductStructureRepository } from '@modules/Products/repositories/IProductStructureRepository';
 import { IProductTaxRuleRepository } from '@modules/Products/repositories/IProductTaxRuleRepository';
 import { IServiceRepository } from '@modules/Services/repositories/IServiceRepository';
 import { IServiceTaxRuleRepository } from '@modules/Services/repositories/IServiceTaxRuleRepository';
@@ -54,6 +55,7 @@ import { ReceivedDocumentRepository } from '@modules/NFeRecepcao/infra/typeorm/r
 import { NotificationRepository } from '@modules/Notifications/infra/typeorm/repositories/NotificationRepository';
 import { SefazHealthStatusRepository } from '@modules/SefazHealth/infra/typeorm/repositories/SefazHealthStatusRepository';
 import { ProductRepository } from '@modules/Products/infra/typeorm/repositories/ProductRepository';
+import { ProductStructureRepository } from '@modules/Products/infra/typeorm/repositories/ProductStructureRepository';
 import { ProductTaxRuleRepository } from '@modules/Products/infra/typeorm/repositories/ProductTaxRuleRepository';
 import { ServiceRepository } from '@modules/Services/infra/typeorm/repositories/ServiceRepository';
 import { ServiceTaxRuleRepository } from '@modules/Services/infra/typeorm/repositories/ServiceTaxRuleRepository';
@@ -114,6 +116,10 @@ export function registerDependencies(): void {
   container.registerSingleton<IProductTaxRuleRepository>(
     'ProductTaxRuleRepository',
     ProductTaxRuleRepository,
+  );
+  container.registerSingleton<IProductStructureRepository>(
+    'ProductStructureRepository',
+    ProductStructureRepository,
   );
   container.registerSingleton<IServiceRepository>('ServiceRepository', ServiceRepository);
   container.registerSingleton<IServiceTaxRuleRepository>(

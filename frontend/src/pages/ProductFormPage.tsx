@@ -13,6 +13,7 @@ import {
   updateProduct,
   type ProductTaxRule,
 } from '@/features/products/products-api';
+import { FichaTecnicaCard, VinculosFornecedorCard } from '@/features/products/FichaTecnicaCard';
 import { ApiError } from '@/lib/api';
 import { PageContainer } from '@/shared/components/PageContainer';
 import { PageHeader } from '@/shared/components/PageHeader';
@@ -922,6 +923,12 @@ function EditProductForm({ productId }: { productId: string }): React.ReactEleme
               </form>
             </CardContent>
           </Card>
+
+          <FichaTecnicaCard
+            productId={productId}
+            unidadeProduto={detailsQuery.data?.product.unidadeComercial ?? ''}
+          />
+          <VinculosFornecedorCard productId={productId} />
         </>
       )}
     </PageContainer>

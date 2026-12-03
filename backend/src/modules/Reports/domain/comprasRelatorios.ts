@@ -18,7 +18,19 @@ export interface CompraDocumento {
 export type Linha = Record<string, string | number | null>;
 export type Totais = Record<string, string | number>;
 
-interface DocumentoLido {
+/** Vínculo do item do fornecedor com o produto do cadastro (chave: CNPJ|código). */
+export interface VinculoProduto {
+  vinculoId: string;
+  productId: string;
+  produtoCodigo: string;
+  produtoDescricao: string;
+  produtoUnidade: string;
+  fatorConversao: string;
+}
+
+export const chaveVinculo = (cnpj: string, codigo: string): string => `${cnpj}|${codigo}`;
+
+export interface DocumentoLido {
   doc: CompraDocumento;
   xml: CompraXml | null;
 }
@@ -113,7 +125,10 @@ interface AcumuladoProduto {
  * Custo total = produtos − desconto + ST + IPI + frete + seguro + outras despesas,
  * ou seja, a parte do valor da nota que cabe ao item.
  */
-export function comprasPorProduto(lidos: DocumentoLido[]): { totals: Totais; rows: Linha[] } {
+export function comprasPorProduto(
+  lidos: DocumentoLido[],
+  vinculos: Map<string, VinculoProduto> = new Map(),
+): { totals: Totais; rows: Linha[] } {
   const grupos = new Map<string, AcumuladoProduto>();
 
   for (const { doc, xml } of lidos) {
@@ -173,6 +188,7 @@ export function comprasPorProduto(lidos: DocumentoLido[]): { totals: Totais; row
   const linhas = Array.from(grupos.values()).map((grupo) => {
     const quantidade = somaDecimal(grupo.quantidade, 4);
     const valorProdutos = somaDecimal(grupo.valorProdutos);
+    const vinculo = vinculos.get(chaveVinculo(grupo.cnpj, grupo.codigo));
     return {
       fornecedor: grupo.fornecedor,
       cnpj: grupo.cnpj,
@@ -191,6 +207,14 @@ export function comprasPorProduto(lidos: DocumentoLido[]): { totals: Totais; row
       valorFrete: somaDecimal(grupo.valorFrete),
       custoTotal: somaDecimal(grupo.custo),
       ultimaCompra: grupo.ultimaData,
+      vinculoId: vinculo?.vinculoId ?? null,
+      produtoId: vinculo?.productId ?? null,
+      produto: vinculo ? `${vinculo.produtoCodigo} — ${vinculo.produtoDescricao}` : null,
+      fatorConversao: vinculo?.fatorConversao ?? null,
+      quantidadeConvertida: vinculo
+        ? (Number(quantidade) * Number(vinculo.fatorConversao)).toFixed(4)
+        : null,
+      unidadeCadastro: vinculo?.produtoUnidade ?? null,
     };
   });
 
@@ -208,6 +232,7 @@ export function comprasPorProduto(lidos: DocumentoLido[]): { totals: Totais; row
   return {
     totals: {
       produtos: rows.length,
+      semVinculo: rows.filter((row) => !row.vinculoId).length,
       notas: lidos.filter(({ xml }) => xml).length,
       semXml: lidos.filter(({ xml }) => !xml).length,
       valorProdutos: somaDecimal(linhas.map((linha) => linha.valorProdutos)),

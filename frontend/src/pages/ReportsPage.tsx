@@ -1,7 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BarChart3,
+  Boxes,
   Download,
+  Link2,
   Loader2,
   type LucideIcon,
   Search,
@@ -16,6 +18,10 @@ import {
   getReport,
   type ReportType,
 } from '@/features/reports/reports-api';
+import {
+  type ItemFornecedor,
+  VincularProdutoDialog,
+} from '@/features/reports/VincularProdutoDialog';
 import { formatMoney, formatPercent, formatQuantidade } from '@/lib/format';
 import { PageContainer } from '@/shared/components/PageContainer';
 import { PageHeader } from '@/shared/components/PageHeader';
@@ -25,11 +31,12 @@ import { Card } from '@/shared/components/ui/Card';
 import { Input } from '@/shared/components/ui/Input';
 import { Label } from '@/shared/components/ui/Label';
 
-type ReportGroup = 'vendas' | 'compras' | 'fiscal';
+type ReportGroup = 'vendas' | 'compras' | 'estoque' | 'fiscal';
 
 const GROUPS: Array<{ key: ReportGroup; label: string; icon: LucideIcon }> = [
   { key: 'vendas', label: 'Vendas', icon: TrendingUp },
   { key: 'compras', label: 'Compras', icon: ShoppingCart },
+  { key: 'estoque', label: 'Estoque', icon: Boxes },
   { key: 'fiscal', label: 'Fiscal e gerencial', icon: BarChart3 },
 ];
 
@@ -76,6 +83,12 @@ const REPORTS: Array<{
     description: 'Quantidade, preço médio e custo de cada item comprado.',
   },
   {
+    type: 'estoque',
+    group: 'estoque',
+    label: 'Movimento por produto',
+    description: 'Compras, saídas, produção e consumo pela ficha técnica, com o saldo do período.',
+  },
+  {
     type: 'notas-emitidas',
     group: 'fiscal',
     label: 'Notas emitidas',
@@ -107,7 +120,8 @@ const REPORTS: Array<{
   },
 ];
 
-type ColumnFormat = 'text' | 'integer' | 'money' | 'quantity' | 'percent' | 'document';
+/** `link`: botão que abre o vínculo do item do fornecedor com o produto do cadastro. */
+type ColumnFormat = 'text' | 'integer' | 'money' | 'quantity' | 'percent' | 'document' | 'link';
 
 interface ReportColumn {
   key: string;
@@ -224,8 +238,11 @@ const COLUMNS: Partial<Record<ReportType, ReportColumn[]>> = {
     { key: 'descricao', label: 'Descrição' },
     { key: 'ncm', label: 'NCM' },
     { key: 'unidade', label: 'Un.' },
+    { key: 'produto', label: 'Produto do cadastro', format: 'link' },
     { key: 'notas', label: 'Notas', format: 'integer' },
     { key: 'quantidade', label: 'Quantidade', format: 'quantity' },
+    { key: 'quantidadeConvertida', label: 'Qtd. no cadastro', format: 'quantity' },
+    { key: 'unidadeCadastro', label: 'Un. cadastro' },
     { key: 'precoMedio', label: 'Preço médio', format: 'money' },
     { key: 'valorProdutos', label: 'Produtos', format: 'money' },
     { key: 'descontos', label: 'Descontos', format: 'money' },
@@ -235,6 +252,20 @@ const COLUMNS: Partial<Record<ReportType, ReportColumn[]>> = {
     { key: 'custoTotal', label: 'Custo total', format: 'money' },
     { key: 'participacao', label: '% do total', format: 'percent' },
     { key: 'ultimaCompra', label: 'Última compra' },
+  ],
+  estoque: [
+    { key: 'codigo', label: 'Código' },
+    { key: 'descricao', label: 'Descrição' },
+    { key: 'unidade', label: 'Un.' },
+    { key: 'tipo', label: 'Origem' },
+    { key: 'comprado', label: 'Comprado', format: 'quantity' },
+    { key: 'outrasEntradas', label: 'Outras entradas', format: 'quantity' },
+    { key: 'produzido', label: 'Produzido', format: 'quantity' },
+    { key: 'saidas', label: 'Saídas', format: 'quantity' },
+    { key: 'consumido', label: 'Consumido', format: 'quantity' },
+    { key: 'saldo', label: 'Saldo do período', format: 'quantity' },
+    { key: 'custoCompras', label: 'Custo das compras', format: 'money' },
+    { key: 'custoMedio', label: 'Custo médio', format: 'money' },
   ],
 };
 
@@ -257,6 +288,11 @@ const TOTAL_LABELS: Record<string, string> = {
   valorTotal: 'Total NF-e',
   totalNota: 'Total NF-e',
   custoTotal: 'Custo total',
+  semVinculo: 'Itens sem vínculo',
+  notasCompra: 'Notas de compra',
+  comprasSemVinculo: 'Itens de compra sem vínculo',
+  unidadeDiferente: 'Produtos com unidade diferente',
+  custoCompras: 'Custo das compras',
 };
 
 /** Rótulos de totais que mudam conforme o relatório. */
@@ -267,6 +303,7 @@ const REPORT_TOTAL_LABELS: Partial<Record<ReportType, Record<string, string>>> =
   'notas-emitidas': { notas: 'Notas emitidas' },
   'compras-nota': { notas: 'Notas de compra' },
   'compras-fornecedor': { notas: 'Notas de compra', valorTotal: 'Valor comprado' },
+  estoque: { produtos: 'Produtos movimentados', semXml: 'Notas de compra sem XML' },
   'compras-produto': {
     produtos: 'Itens comprados',
     notas: 'Notas com XML',
@@ -286,6 +323,13 @@ const CRITERIO_COMPRA =
   'como desconhecidas ou operação não realizada.';
 
 const REPORT_NOTES: Partial<Record<ReportType, string>> = {
+  estoque:
+    'Comprado: itens das NF-e de compra (com XML completo) vinculados ao produto, convertidos ' +
+    'pelo fator do vínculo — vincule em Compras › Por produto. Saídas e outras entradas: NF-e ' +
+    'emitidas pela empresa (fora simples faturamento e serviço). Produto com ficha técnica é ' +
+    'considerado produzido na saída e consome os componentes da ficha. Saldo do período = ' +
+    'comprado + outras entradas + produzido − saídas − consumido. Quantidades das notas ' +
+    'emitidas valem na unidade do cadastro do produto.',
   'vendas-produto':
     `${CRITERIO_VENDA} Produto vendido em unidades diferentes aparece em uma linha por ` +
     `unidade. ${TOTAL_NFE_NOTA}`,
@@ -304,8 +348,9 @@ const REPORT_NOTES: Partial<Record<ReportType, string>> = {
   'compras-fornecedor': `${CRITERIO_COMPRA} Usa o valor total de cada nota, então conta também as que ainda não têm XML completo.`,
   'compras-produto':
     `${CRITERIO_COMPRA} Só notas com XML completo. O item é o do fornecedor (código e ` +
-    'unidade dele): a nota de entrada não é vinculada ao cadastro de produtos, então o mesmo ' +
-    'item comprado de dois fornecedores aparece em duas linhas. Custo total = produtos − ' +
+    'unidade dele), então o mesmo ' +
+    'item comprado de dois fornecedores aparece em duas linhas. Use "Vincular" para ligar o ' +
+    'item a um produto do cadastro (alimenta o relatório de estoque). Custo total = produtos − ' +
     'desconto + ICMS-ST + IPI + frete, seguro e outras despesas do item.',
 };
 
@@ -317,6 +362,9 @@ export function ReportsPage(): React.ReactElement {
 
   const from = useMemo(() => new Date(`${fromDate}T00:00:00`).toISOString(), [fromDate]);
   const to = useMemo(() => new Date(`${toDate}T23:59:59`).toISOString(), [toDate]);
+
+  const queryClient = useQueryClient();
+  const [vincular, setVincular] = useState<ItemFornecedor | null>(null);
 
   const query = useQuery({
     queryKey: ['report', type, from, to],
@@ -489,7 +537,18 @@ export function ReportsPage(): React.ReactElement {
                           isNumeric(column) ? 'whitespace-nowrap text-right tabular-nums' : ''
                         }`}
                       >
-                        {renderCell(column, row[column.key])}
+                        {column.format === 'link' ? (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-left text-primary hover:underline"
+                            onClick={() => setVincular(itemFornecedor(row))}
+                          >
+                            <Link2 className="h-3.5 w-3.5 shrink-0" />
+                            {row[column.key] ? String(row[column.key]) : 'Vincular'}
+                          </button>
+                        ) : (
+                          renderCell(column, row[column.key])
+                        )}
                       </td>
                     ))}
                   </tr>
@@ -499,14 +558,37 @@ export function ReportsPage(): React.ReactElement {
           </div>
         )}
       </Card>
+      <VincularProdutoDialog
+        item={vincular}
+        onClose={() => setVincular(null)}
+        onSaved={() => {
+          setVincular(null);
+          void queryClient.invalidateQueries({ queryKey: ['report'] });
+        }}
+      />
     </PageContainer>
   );
+}
+
+function itemFornecedor(row: Record<string, string | number | null>): ItemFornecedor {
+  const texto = (key: string): string => (row[key] === null || row[key] === undefined ? '' : String(row[key]));
+  return {
+    fornecedor: texto('fornecedor'),
+    cnpj: texto('cnpj'),
+    codigo: texto('codigo'),
+    descricao: texto('descricao'),
+    unidade: texto('unidade'),
+    vinculoId: texto('vinculoId') || null,
+    produtoId: texto('produtoId') || null,
+    fatorConversao: texto('fatorConversao') || null,
+  };
 }
 
 function reportTitle(type: ReportType): string {
   const report = REPORTS.find((item) => item.type === type);
   if (!report) return '';
   if (report.group === 'fiscal') return report.label;
+  if (report.group === 'estoque') return `Estoque — ${report.label.toLowerCase()}`;
   const group = GROUPS.find((item) => item.key === report.group)?.label ?? '';
   return `${group} ${report.label.toLowerCase()}`;
 }
@@ -529,7 +611,12 @@ function normalize(value: string): string {
 }
 
 function isNumeric(column: ReportColumn): boolean {
-  return column.format !== undefined && column.format !== 'text' && column.format !== 'document';
+  return (
+    column.format !== undefined &&
+    column.format !== 'text' &&
+    column.format !== 'document' &&
+    column.format !== 'link'
+  );
 }
 
 function formatDocumento(value: string): string {
@@ -557,6 +644,7 @@ function renderCell(column: ReportColumn, value: string | number | null | undefi
       return formatDocumento(String(value));
     case 'integer':
     case 'text':
+    case 'link':
       return String(value);
   }
 }
@@ -574,7 +662,7 @@ function formatValue(key: string, value: string | number | null | undefined): st
   if (Number.isNaN(asNumber)) return String(value);
 
   if (/participacao|aliquota|percentual/i.test(key)) return formatPercent(value, String(value));
-  if (/valor|base|total/i.test(key)) return formatMoney(value, String(value));
+  if (/valor|base|total|custo/i.test(key)) return formatMoney(value, String(value));
   // Quantidades/pesos também são numéricos e precisam de vírgula decimal.
   if (/quantidade|qtd|peso/i.test(key)) return formatQuantidade(value, String(value));
   return String(value);
