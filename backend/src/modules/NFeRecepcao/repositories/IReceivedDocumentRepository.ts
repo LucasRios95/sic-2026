@@ -1,5 +1,6 @@
 import { ReceivedDocument } from '../infra/typeorm/entities/ReceivedDocument';
 import { OrigemCaptura, ReceivedDocumentStatus, TipoDFe } from '../domain/nfe-recepcao-enums';
+import type { CategoriaDfe } from '../domain/valoresDocumento';
 
 export interface UpsertReceivedDocumentData {
   companyId: string;
@@ -24,6 +25,10 @@ export interface ListReceivedDocumentsFilter {
   emitenteCnpj?: string;
   from?: Date;
   to?: Date;
+  /** Mercadoria (NF-e), serviço (NFS-e), transporte (CT-e) ou outros. */
+  categoria?: CategoriaDfe;
+  /** Texto livre: nome ou CNPJ do emitente, número ou chave de acesso. */
+  search?: string;
   limit?: number;
   offset?: number;
 }
@@ -43,6 +48,14 @@ export interface IReceivedDocumentRepository {
     items: ReceivedDocument[];
     total: number;
   }>;
+
+  /** Quantos documentos de cada tipo passam pelo filtro (ignora categoria, limit e offset). */
+  contarPorTipo(
+    filter: ListReceivedDocumentsFilter,
+  ): Promise<Array<{ tipo: TipoDFe; total: number }>>;
+
+  /** Documentos da empresa por id (os que não existem ou são de outra empresa ficam de fora). */
+  findManyByIds(companyId: string, ids: string[]): Promise<ReceivedDocument[]>;
 
   /** Atualiza o XML completo após manifestação. */
   setXmlCompleto(id: string, xml: string): Promise<void>;

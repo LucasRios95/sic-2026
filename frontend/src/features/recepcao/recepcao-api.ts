@@ -1,4 +1,5 @@
 import { useAuthStore } from '@/features/auth/auth-store';
+import { env } from '@/env';
 import { api } from '@/lib/api';
 
 function companyOrThrow(): string {
@@ -65,9 +66,51 @@ export interface ReceivedDocument {
   updatedAt: string;
 }
 
+/** Mercadoria (NF-e), serviço (NFS-e), transporte (CT-e) ou outros (MDF-e, NFCom…). */
+export type CategoriaDfe = 'MERCADORIA' | 'SERVICO' | 'TRANSPORTE' | 'OUTROS';
+
+/** Valores lidos do XML completo; cada categoria preenche os seus, o resto vem nulo. */
+export interface ValoresDocumento {
+  valorProdutos: string | null;
+  valorFrete: string | null;
+  valorSeguro: string | null;
+  valorDesconto: string | null;
+  valorOutros: string | null;
+  valorIpi: string | null;
+  valorIcms: string | null;
+  valorIcmsSt: string | null;
+  cfops: string | null;
+  tipoNota: string | null;
+  valorServicos: string | null;
+  valorIss: string | null;
+  issRetido: boolean | null;
+  valorIrrf: string | null;
+  valorPisRetido: string | null;
+  valorCofinsRetido: string | null;
+  valorCsllRetido: string | null;
+  valorInssRetido: string | null;
+  valorRetencoes: string | null;
+  valorLiquido: string | null;
+  descricaoServico: string | null;
+  codigoServico: string | null;
+  municipioServico: string | null;
+  valorPrestacao: string | null;
+  valorReceber: string | null;
+  cfop: string | null;
+}
+
+/** Item da caixa de entrada: cabeçalho sem os XMLs, com categoria e valores do XML. */
+export type ReceivedDocumentListItem = Omit<ReceivedDocument, 'xmlCompleto' | 'resumoXml'> & {
+  categoria: CategoriaDfe;
+  temXmlCompleto: boolean;
+  valores: ValoresDocumento;
+};
+
 export interface ListReceivedDocumentsFilter {
   status?: ReceivedDocumentStatus;
   emitenteCnpj?: string;
+  categoria?: CategoriaDfe;
+  search?: string;
   from?: string;
   to?: string;
   limit?: number;
@@ -75,8 +118,25 @@ export interface ListReceivedDocumentsFilter {
 }
 
 export interface ListReceivedDocumentsResponse {
-  items: ReceivedDocument[];
+  items: ReceivedDocumentListItem[];
   total: number;
+  /** Quantos documentos de cada categoria passam pelos demais filtros (as abas). */
+  porCategoria: Record<CategoriaDfe, number>;
+}
+
+function cabecalhos(companyId: string): Record<string, string> {
+  const token = useAuthStore.getState().accessToken;
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    'X-Company-Id': companyId,
+  };
+}
+
+async function mensagemDeErro(response: Response, padrao: string): Promise<string> {
+  const corpo = (await response.json().catch(() => null)) as
+    | { error?: { message?: string } }
+    | null;
+  return corpo?.error?.message ?? `${padrao} (HTTP ${response.status})`;
 }
 
 export async function listReceivedDocuments(
@@ -84,34 +144,94 @@ export async function listReceivedDocuments(
 ): Promise<ListReceivedDocumentsResponse> {
   const companyId = companyOrThrow();
   const params = new URLSearchParams();
-  if (filter.status) params.set('status', filter.status);
-  if (filter.emitenteCnpj) params.set('emitenteCnpj', filter.emitenteCnpj);
-  if (filter.from) params.set('from', filter.from);
-  if (filter.to) params.set('to', filter.to);
-  if (filter.limit) params.set('limit', String(filter.limit));
-  if (filter.offset) params.set('offset', String(filter.offset));
-
-  // O endpoint devolve { data, meta } — preciso do meta.total, então fetch direto.
-  const { env } = await import('@/env');
-  const token = useAuthStore.getState().accessToken;
-  const response = await fetch(
-    `${env.apiBaseUrl}/fiscal/recebidos?${params.toString()}`,
-    {
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        'X-Company-Id': companyId,
-      },
-    },
-  );
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+  for (const [chave, valor] of Object.entries(filter)) {
+    if (valor !== undefined && valor !== '' && valor !== null) params.set(chave, String(valor));
   }
+
+  // O endpoint devolve { data, meta } — preciso do meta (total e abas), então fetch direto.
+  const response = await fetch(`${env.apiBaseUrl}/fiscal/recebidos?${params.toString()}`, {
+    headers: { 'Content-Type': 'application/json', ...cabecalhos(companyId) },
+  });
+  if (!response.ok) throw new Error(await mensagemDeErro(response, 'Falha ao listar notas'));
   const payload = (await response.json()) as {
-    data: ReceivedDocument[];
-    meta: { total: number };
+    data: ReceivedDocumentListItem[];
+    meta: { total: number; porCategoria: Record<CategoriaDfe, number> };
   };
-  return { items: payload.data, total: payload.meta.total };
+  return { items: payload.data, total: payload.meta.total, porCategoria: payload.meta.porCategoria };
+}
+
+// ---------------------------------------------------------------------------
+// Arquivos (XML, DANFE/DANFSe e lote .zip)
+// ---------------------------------------------------------------------------
+
+async function baixar(
+  caminho: string,
+  init: RequestInit,
+  padrao: string,
+): Promise<{ blob: Blob; nome: string }> {
+  const companyId = companyOrThrow();
+  const response = await fetch(`${env.apiBaseUrl}${caminho}`, {
+    ...init,
+    headers: { ...(init.headers ?? {}), ...cabecalhos(companyId) },
+  });
+  if (!response.ok) throw new Error(await mensagemDeErro(response, padrao));
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const nome = disposition.match(/filename="([^"]+)"/)?.[1] ?? 'arquivo';
+  return { blob: await response.blob(), nome };
+}
+
+function salvar(blob: Blob, nome: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nome;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Baixa o XML completo da nota recebida. */
+export async function baixarXmlRecebido(id: string): Promise<void> {
+  const { blob, nome } = await baixar(`/fiscal/recebidos/${id}/xml`, {}, 'Falha ao baixar o XML');
+  salvar(blob, nome);
+}
+
+/**
+ * Abre o PDF (DANFE da NF-e / DANFSe da NFS-e) numa nova aba. A aba é aberta antes do
+ * fetch — depois dele o navegador trataria como pop-up; se mesmo assim for bloqueada,
+ * o PDF é baixado.
+ */
+export async function abrirPdfRecebido(id: string): Promise<void> {
+  const aba = window.open('', '_blank');
+  try {
+    const { blob, nome } = await baixar(`/fiscal/recebidos/${id}/pdf`, {}, 'Falha ao gerar o PDF');
+    if (aba) {
+      aba.location.href = URL.createObjectURL(blob);
+      aba.document.title = nome;
+    } else {
+      salvar(blob, nome);
+    }
+  } catch (err) {
+    aba?.close();
+    throw err;
+  }
+}
+
+export type ConteudoLote = 'xml' | 'pdf' | 'ambos';
+
+/** Baixa vários documentos num .zip (XML, PDF ou os dois). */
+export async function baixarRecebidosLote(ids: string[], conteudo: ConteudoLote): Promise<void> {
+  const { blob, nome } = await baixar(
+    '/fiscal/recebidos/arquivos',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids, conteudo }),
+    },
+    'Falha ao montar o .zip',
+  );
+  salvar(blob, nome);
 }
 
 export interface DfeManifestationView {

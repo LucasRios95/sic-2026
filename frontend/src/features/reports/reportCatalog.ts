@@ -2,6 +2,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   Boxes,
+  Briefcase,
   FileText,
   Inbox,
   Landmark,
@@ -128,6 +129,13 @@ export const REPORTS: ReportDef[] = [
     icon: PackageSearch,
   },
   {
+    type: 'servicos-tomados',
+    group: 'compras',
+    label: 'Serviços tomados',
+    description: 'Cada NFS-e recebida com ISS, retenções federais e valor líquido.',
+    icon: Briefcase,
+  },
+  {
     type: 'estoque',
     group: 'estoque',
     label: 'Movimento por produto',
@@ -204,6 +212,8 @@ export type ColumnFormat =
   | 'document'
   | 'badge'
   | 'link'
+  /** XML e PDF da nota recebida (o valor da célula é o id do documento). */
+  | 'files'
   | 'date';
 
 export interface ReportColumn {
@@ -218,6 +228,8 @@ export interface ReportColumn {
   long?: boolean;
   /** Valor monetário que não se soma no rodapé (preço/custo médio). */
   noSum?: boolean;
+  /** Coluna 'files': nome do PDF da nota (DANFE, DANFSe). */
+  pdf?: string;
 }
 
 export type Row = Record<string, string | number | null>;
@@ -310,6 +322,8 @@ export const COLUMNS: Partial<Record<ReportType, ReportColumn[]>> = {
     CFOPS,
     ...TRIBUTOS_NOTA,
     { key: 'valorFrete', label: 'Frete', format: 'money' },
+    { key: 'valorSeguro', label: 'Seguro', format: 'money' },
+    { key: 'valorOutros', label: 'Outras desp.', format: 'money' },
     { key: 'valorDesconto', label: 'Desconto', format: 'money' },
     { key: 'valorProdutos', label: 'Produtos', format: 'money' },
     { key: 'valorTotal', label: 'Total NF-e', format: 'money' },
@@ -319,6 +333,38 @@ export const COLUMNS: Partial<Record<ReportType, ReportColumn[]>> = {
       format: 'badge',
       tones: { Completo: 'success', 'Só resumo': 'warning' },
     },
+    { key: 'id', label: 'Arquivos', format: 'files', pdf: 'DANFE' },
+  ],
+  'servicos-tomados': [
+    { key: 'numero', label: 'Nº', format: 'code' },
+    { key: 'data', label: 'Emissão', format: 'date' },
+    { key: 'prestador', label: 'Prestador', long: true },
+    { key: 'cnpj', label: 'CNPJ/CPF', format: 'document' },
+    { key: 'municipio', label: 'Município' },
+    { key: 'codigoServico', label: 'Cód. serviço', format: 'mono' },
+    { key: 'servico', label: 'Serviço', long: true },
+    { key: 'valorServicos', label: 'Serviços', format: 'money' },
+    { key: 'valorIss', label: 'ISS', format: 'money' },
+    {
+      key: 'issRetido',
+      label: 'ISS retido',
+      format: 'badge',
+      tones: { Retido: 'warning', 'Não retido': 'neutral' },
+    },
+    { key: 'valorIrrf', label: 'IRRF', format: 'money' },
+    { key: 'valorPis', label: 'PIS ret.', format: 'money' },
+    { key: 'valorCofins', label: 'COFINS ret.', format: 'money' },
+    { key: 'valorCsll', label: 'CSLL ret.', format: 'money' },
+    { key: 'valorInss', label: 'INSS ret.', format: 'money' },
+    { key: 'valorRetencoes', label: 'Total retido', format: 'money' },
+    { key: 'valorLiquido', label: 'Líquido', format: 'money' },
+    {
+      key: 'xml',
+      label: 'XML',
+      format: 'badge',
+      tones: { Completo: 'success', 'Só resumo': 'warning', Municipal: 'neutral' },
+    },
+    { key: 'id', label: 'Arquivos', format: 'files', pdf: 'DANFSe' },
   ],
   'compras-fornecedor': [
     { key: 'posicao', label: '#', format: 'integer' },
@@ -494,6 +540,12 @@ export const QUICK_FILTERS: Partial<Record<ReportType, QuickFilter[]>> = {
   'compras-nota': [
     { key: 'completo', label: 'XML completo', match: (row) => row.xml === 'Completo' },
     { key: 'resumo', label: 'Só resumo', match: (row) => row.xml !== 'Completo' },
+    { key: 'frete', label: 'Com frete', match: (row) => Number(row.valorFrete) > 0 },
+  ],
+  'servicos-tomados': [
+    { key: 'iss-retido', label: 'ISS retido', match: (row) => row.issRetido === 'Retido' },
+    { key: 'com-retencao', label: 'Com retenção', match: (row) => Number(row.valorRetencoes) > 0 },
+    { key: 'sem-xml', label: 'Sem XML', match: (row) => row.xml !== 'Completo' },
   ],
   'compras-produto': [
     { key: 'vinculados', label: 'Vinculados', match: preenchido('vinculoId') },
@@ -535,6 +587,7 @@ export const FILTER_FIELDS: Partial<Record<ReportType, string[]>> = {
   'vendas-cliente': ['uf'],
   'notas-emitidas': ['natureza', 'destinatario', 'cfops'],
   'compras-nota': ['fornecedor', 'uf', 'cfops'],
+  'servicos-tomados': ['prestador', 'municipio', 'codigoServico', 'issRetido'],
   'compras-fornecedor': ['uf'],
   'compras-produto': ['fornecedor', 'unidade', 'ncm'],
   estoque: ['unidade'],
@@ -546,6 +599,7 @@ export const FILTER_FIELDS: Partial<Record<ReportType, string[]>> = {
 export const KPI_QUICK_FILTER: Partial<Record<ReportType, Record<string, string>>> = {
   'compras-produto': { semVinculo: 'sem-vinculo', comSugestao: 'sugestao' },
   'compras-nota': { semXml: 'resumo' },
+  'servicos-tomados': { semXml: 'sem-xml' },
   'materia-prima': { insumosSemCusto: 'sem-custo' },
 };
 
@@ -587,6 +641,12 @@ export const TOTAL_LABELS: Record<string, string> = {
   componentes: 'Componentes consumidos',
   insumosSemCusto: 'Insumos sem compra no período',
   custoEstimado: 'Custo estimado dos insumos',
+  prestadores: 'Prestadores',
+  valorFrete: 'Frete',
+  valorServicos: 'Serviços',
+  valorIss: 'ISS',
+  valorIssRetido: 'ISS retido',
+  valorRetencoes: 'Total retido',
 };
 
 export const REPORT_TOTAL_LABELS: Partial<Record<ReportType, Record<string, string>>> = {
@@ -595,6 +655,7 @@ export const REPORT_TOTAL_LABELS: Partial<Record<ReportType, Record<string, stri
   'vendas-cliente': { notas: 'Notas de venda' },
   'notas-emitidas': { notas: 'Notas emitidas', valorTotal: 'Total das notas' },
   'compras-nota': { notas: 'Notas de compra' },
+  'servicos-tomados': { notas: 'NFS-e tomadas', semXml: 'Sem XML do padrão nacional', valorLiquido: 'Valor líquido' },
   'compras-fornecedor': { notas: 'Notas de compra', valorTotal: 'Valor comprado' },
   estoque: { produtos: 'Produtos movimentados', semXml: 'Notas de compra sem XML' },
   'materia-prima': { produtos: 'Produtos com ficha que saíram' },
@@ -648,6 +709,12 @@ export const REPORT_NOTES: Partial<Record<ReportType, string>> = {
     `${CRITERIO_COMPRA} Os tributos vêm do XML completo; nota só com o resumo da SEFAZ ` +
     '("Só resumo") entra apenas pelo valor total — manifeste a ciência para baixar o XML. ' +
     'O CFOP é o informado pelo fornecedor.',
+  'servicos-tomados':
+    'NFS-e recebidas contra o CNPJ da empresa (Portal Nacional ou XML importado), fora as ' +
+    'devolvidas. ISS, retenções e líquido vêm do XML do padrão nacional; NFS-e municipal entra ' +
+    'só pelo valor total. ISS retido = retido pelo tomador ou intermediário (tpRetISSQN 2 ou 3); ' +
+    'PIS/COFINS só contam como retidos quando o XML marca a retenção. Total retido = federais + ' +
+    'ISS retido.',
   'compras-fornecedor': `${CRITERIO_COMPRA} Usa o valor total de cada nota, então conta também as que ainda não têm XML completo.`,
   'compras-produto':
     `${CRITERIO_COMPRA} Só notas com XML completo. O item é o do fornecedor (código e ` +

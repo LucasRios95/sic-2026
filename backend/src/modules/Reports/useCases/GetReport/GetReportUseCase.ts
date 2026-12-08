@@ -16,6 +16,7 @@ import {
   type ProdutoPorGtin,
   type VinculoProduto,
 } from '@modules/Reports/domain/comprasRelatorios';
+import { type ServicoDocumento, servicosTomados } from '@modules/Reports/domain/servicosTomados';
 import {
   type ComponenteFicha,
   comprasVinculadas,
@@ -35,6 +36,7 @@ export type ReportType =
   | 'compras-nota'
   | 'compras-fornecedor'
   | 'compras-produto'
+  | 'servicos-tomados'
   | 'estoque'
   | 'materia-prima'
   | 'faturamento'
@@ -50,6 +52,7 @@ export const REPORT_TYPES: ReportType[] = [
   'compras-nota',
   'compras-fornecedor',
   'compras-produto',
+  'servicos-tomados',
   'estoque',
   'materia-prima',
   'faturamento',
@@ -69,8 +72,7 @@ export const REPORT_TYPES: ReportType[] = [
  * Remessas, transferências, bonificações (x910) e simples faturamento (x922) ficam
  * de fora — não são venda da mercadoria.
  */
-export const CFOP_VENDA_REGEX =
-  '^([567](10[1-9]|11[0-9]|12[0-3]|40[1-5]|65[1-6]|667)|7127)$';
+export const CFOP_VENDA_REGEX = '^([567](10[1-9]|11[0-9]|12[0-3]|40[1-5]|65[1-6]|667)|7127)$';
 
 /**
  * Parte do valor da nota que cabe ao item: produto − desconto + ST + IPI + frete +
@@ -120,6 +122,8 @@ export class GetReportUseCase {
         return this.comprasFornecedor(request);
       case 'compras-produto':
         return this.comprasProduto(request);
+      case 'servicos-tomados':
+        return this.servicosTomados(request);
       case 'estoque':
         return this.estoque(request);
       case 'materia-prima':
@@ -152,10 +156,7 @@ export class GetReportUseCase {
       .addSelect('COUNT(DISTINCT nfe.customer_id)::int', 'clientes')
       .addSelect('COALESCE(SUM(item.valor_total), 0)::text', 'valorBruto')
       .addSelect('COALESCE(SUM(item.valor_desconto), 0)::text', 'descontos')
-      .addSelect(
-        'COALESCE(SUM(item.valor_total - item.valor_desconto), 0)::text',
-        'valorLiquido',
-      )
+      .addSelect('COALESCE(SUM(item.valor_total - item.valor_desconto), 0)::text', 'valorLiquido')
       .addSelect(soma(ITEM_TOTAL_NOTA_SQL), 'totalNota')
       .getRawOne<Record<string, string | number>>();
 
@@ -427,6 +428,36 @@ export class GetReportUseCase {
       });
   }
 
+  /**
+   * Serviços tomados: NFS-e recebidas (Portal Nacional ou importadas) no período, fora as
+   * devolvidas, com ISS e retenções do XML.
+   */
+  private async servicosTomados(request: IRequest): Promise<ReportResponse> {
+    const docs = await appDataSource
+      .createQueryBuilder()
+      .from('received_documents', 'doc')
+      .select('doc.id', 'id')
+      .addSelect('doc.tipo', 'tipo')
+      .addSelect('doc.numero', 'numero')
+      .addSelect(dataBr('doc.dh_emissao'), 'data')
+      .addSelect('doc.emitente_nome', 'prestador')
+      .addSelect('doc.emitente_cnpj', 'cnpj')
+      .addSelect('doc.emitente_uf', 'uf')
+      .addSelect('doc.valor_total::text', 'valorTotal')
+      .addSelect('doc.xml_completo', 'xmlCompleto')
+      .where('doc.company_id = :companyId', { companyId: request.companyId })
+      .andWhere('doc.tipo IN (:...nfse)', {
+        nfse: [TipoDFe.NFSE_NACIONAL, TipoDFe.NFSE_MUNICIPAL],
+      })
+      .andWhere('doc.status <> :devolvido', { devolvido: ReceivedDocumentStatus.DEVOLVIDO })
+      .andWhere('doc.dh_emissao BETWEEN :from AND :to', { from: request.from, to: request.to })
+      .orderBy('doc.dh_emissao', 'ASC')
+      .addOrderBy('doc.numero', 'ASC')
+      .getRawMany<ServicoDocumento>();
+    const { totals, rows } = servicosTomados(docs);
+    return this.response(request, totals, rows);
+  }
+
   /** Compras por nota: tributos e totais lidos do XML de cada NF-e recebida. */
   private async comprasNota(request: IRequest): Promise<ReportResponse> {
     const { totals, rows } = comprasPorNota(lerCompras(await this.notasDeCompra(request)));
@@ -553,7 +584,10 @@ export class GetReportUseCase {
 
     const { porProduto } = comprasVinculadas(lerCompras(docs), vinculos);
     const custos = new Map(
-      Array.from(porProduto.entries()).map(([productId, compra]) => [productId, custoMedio(compra)]),
+      Array.from(porProduto.entries()).map(([productId, compra]) => [
+        productId,
+        custoMedio(compra),
+      ]),
     );
 
     const { totals, rows } = materiaPrimaPorProduto({ saidas, fichas, produtos, custos });
@@ -682,7 +716,7 @@ export class GetReportUseCase {
     const porCliente = await base
       .clone()
       .leftJoin('customers', 'customer', 'customer.id = nfe.customer_id')
-      .select('COALESCE(customer.nome_razao, \'Sem cliente vinculado\')', 'grupo')
+      .select("COALESCE(customer.nome_razao, 'Sem cliente vinculado')", 'grupo')
       .addSelect('COUNT(*)::int', 'documentos')
       .addSelect('COALESCE(SUM(nfe.valor_total), 0)::text', 'valorTotal')
       .groupBy('grupo')
@@ -811,7 +845,7 @@ export class GetReportUseCase {
         from: request.from,
         to: request.to,
       })
-      .select('COALESCE(customer.nome_razao, \'Sem cliente vinculado\')', 'cliente')
+      .select("COALESCE(customer.nome_razao, 'Sem cliente vinculado')", 'cliente')
       .addSelect('COUNT(*)::int', 'documentos')
       .addSelect('COALESCE(SUM(nfe.valor_total), 0)::text', 'valorTotal')
       .groupBy('cliente')
@@ -824,7 +858,8 @@ export class GetReportUseCase {
       ...produtos.map((row, index) => ({
         dimensao: 'produto',
         posicao: index + 1,
-        participacao: totalProdutos > 0 ? ((Number(row.valorTotal) / totalProdutos) * 100).toFixed(2) : '0.00',
+        participacao:
+          totalProdutos > 0 ? ((Number(row.valorTotal) / totalProdutos) * 100).toFixed(2) : '0.00',
         ...row,
       })),
       ...clientes.map((row, index) => ({ dimensao: 'cliente', posicao: index + 1, ...row })),

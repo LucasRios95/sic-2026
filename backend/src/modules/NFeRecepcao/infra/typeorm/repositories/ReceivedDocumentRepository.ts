@@ -1,4 +1,4 @@
-import { Between, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
+import { Brackets, In, Repository, SelectQueryBuilder } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 
 import { appDataSource } from '@shared/infra/typeorm/data-source';
@@ -8,6 +8,8 @@ import {
   ListReceivedDocumentsFilter,
   UpsertReceivedDocumentData,
 } from '../../../repositories/IReceivedDocumentRepository';
+import { TipoDFe } from '../../../domain/nfe-recepcao-enums';
+import { tiposDaCategoria } from '../../../domain/valoresDocumento';
 import { ReceivedDocument } from '../entities/ReceivedDocument';
 
 export class ReceivedDocumentRepository implements IReceivedDocumentRepository {
@@ -60,21 +62,63 @@ export class ReceivedDocumentRepository implements IReceivedDocumentRepository {
     items: ReceivedDocument[];
     total: number;
   }> {
-    const { companyId, status, emitenteCnpj, from, to, limit = 50, offset = 0 } = filter;
-    const where: Record<string, unknown> = { companyId };
-    if (status) where.status = status;
-    if (emitenteCnpj) where.emitenteCnpj = emitenteCnpj;
-    if (from && to) where.dhEmissao = Between(from, to);
-    else if (from) where.dhEmissao = MoreThanOrEqual(from);
-    else if (to) where.dhEmissao = LessThanOrEqual(to);
-
-    const [items, total] = await this.repo.findAndCount({
-      where,
-      order: { dhEmissao: 'DESC' },
-      take: limit,
-      skip: offset,
-    });
+    const { limit = 50, offset = 0 } = filter;
+    const [items, total] = await this.filtrado(filter, true)
+      .orderBy('d.dh_emissao', 'DESC')
+      .addOrderBy('d.id', 'DESC')
+      .take(limit)
+      .skip(offset)
+      .getManyAndCount();
     return { items, total };
+  }
+
+  async contarPorTipo(
+    filter: ListReceivedDocumentsFilter,
+  ): Promise<Array<{ tipo: TipoDFe; total: number }>> {
+    const rows = await this.filtrado(filter, false)
+      .select('d.tipo', 'tipo')
+      .addSelect('COUNT(*)::int', 'total')
+      .groupBy('d.tipo')
+      .getRawMany<{ tipo: TipoDFe; total: number }>();
+    return rows.map((row) => ({ tipo: row.tipo, total: Number(row.total) }));
+  }
+
+  async findManyByIds(companyId: string, ids: string[]): Promise<ReceivedDocument[]> {
+    if (ids.length === 0) return [];
+    return this.repo.find({ where: { companyId, id: In(ids) }, order: { dhEmissao: 'DESC' } });
+  }
+
+  /** Filtro comum da listagem e da contagem; a contagem ignora a categoria (vira as abas). */
+  private filtrado(
+    filter: ListReceivedDocumentsFilter,
+    comCategoria: boolean,
+  ): SelectQueryBuilder<ReceivedDocument> {
+    const { companyId, status, emitenteCnpj, from, to, categoria, search } = filter;
+    const qb = this.repo.createQueryBuilder('d').where('d.company_id = :companyId', { companyId });
+    if (status) qb.andWhere('d.status = :status', { status });
+    if (emitenteCnpj) qb.andWhere('d.emitente_cnpj = :emitenteCnpj', { emitenteCnpj });
+    if (from) qb.andWhere('d.dh_emissao >= :from', { from });
+    if (to) qb.andWhere('d.dh_emissao <= :to', { to });
+    if (comCategoria && categoria) {
+      qb.andWhere('d.tipo IN (:...tipos)', { tipos: tiposDaCategoria(categoria) });
+    }
+    const termo = search?.trim();
+    if (termo) {
+      const digitos = termo.replace(/\D/g, '');
+      qb.andWhere(
+        new Brackets((w) => {
+          w.where('d.emitente_nome ILIKE :texto', { texto: `%${termo}%` });
+          if (digitos) {
+            w.orWhere('d.emitente_cnpj LIKE :digitos', { digitos: `%${digitos}%` })
+              .orWhere('d.chave_acesso LIKE :digitos')
+              .orWhere("ltrim(d.numero, '0') = :numero", {
+                numero: digitos.replace(/^0+(?=\d)/, ''),
+              });
+          }
+        }),
+      );
+    }
+    return qb;
   }
 
   async setXmlCompleto(id: string, xml: string): Promise<void> {

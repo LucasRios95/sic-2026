@@ -15,6 +15,7 @@ export type ReportType =
   | 'compras-nota'
   | 'compras-fornecedor'
   | 'compras-produto'
+  | 'servicos-tomados'
   | 'estoque'
   | 'materia-prima'
   | 'faturamento'

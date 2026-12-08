@@ -11,6 +11,8 @@ interface ReportPagerProps {
   pageSize: number;
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
+  /** Opções do "Exibir" (padrão: 10, 25, 50, 100 e Todos). */
+  sizes?: readonly number[];
 }
 
 /**
@@ -23,6 +25,7 @@ export function ReportPager({
   pageSize,
   onPageChange,
   onPageSizeChange,
+  sizes = PAGE_SIZES,
 }: ReportPagerProps): React.ReactElement {
   const size = pageSize === 0 ? Math.max(total, 1) : pageSize;
   const totalPages = Math.max(1, Math.ceil(total / size));
@@ -41,7 +44,7 @@ export function ReportPager({
           className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Linhas por página"
         >
-          {PAGE_SIZES.map((option) => (
+          {sizes.map((option) => (
             <option key={option} value={option}>
               {option === 0 ? 'Todos' : option}
             </option>

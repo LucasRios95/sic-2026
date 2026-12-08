@@ -1,5 +1,6 @@
 import { Router } from 'express';
 
+import { ArquivosRecebidosController } from '@modules/NFeRecepcao/useCases/ArquivosRecebidos/ArquivosRecebidosController';
 import { GetReceivedDocumentController } from '@modules/NFeRecepcao/useCases/GetReceivedDocument/GetReceivedDocumentController';
 import { ImportarXmlRecebidoController } from '@modules/NFeRecepcao/useCases/ImportarXmlRecebido/ImportarXmlRecebidoController';
 import { ListReceivedDocumentsController } from '@modules/NFeRecepcao/useCases/ListReceivedDocuments/ListReceivedDocumentsController';
@@ -11,6 +12,7 @@ import { tenantContext } from '@shared/infra/http/middlewares/tenantContext';
 import { validate } from '@shared/infra/http/middlewares/validate';
 
 import {
+  arquivosRecebidosSchema,
   listReceivedDocumentsQuerySchema,
   importarXmlRecebidoSchema,
   manifestarSchema,
@@ -24,6 +26,7 @@ const getController = new GetReceivedDocumentController();
 const sincController = new SincronizarRecebidosController();
 const importController = new ImportarXmlRecebidoController();
 const manifestController = new ManifestarDestinatarioController();
+const arquivosController = new ArquivosRecebidosController();
 
 recepcaoRoutes.use(requireAuth, tenantContext({ required: true }));
 
@@ -33,6 +36,28 @@ recepcaoRoutes.get(
   requirePermission('nfe.read', 'entrada.manifest', 'admin.full'),
   validate({ query: listReceivedDocumentsQuerySchema }),
   (req, res) => listController.handle(req, res),
+);
+
+// Vários documentos num .zip (XML, PDF ou os dois). Antes de '/:id' para não colidir.
+recepcaoRoutes.post(
+  '/arquivos',
+  requirePermission('nfe.read', 'entrada.manifest', 'admin.full'),
+  validate({ body: arquivosRecebidosSchema }),
+  (req, res) => arquivosController.lote(req, res),
+);
+
+// XML completo guardado da nota.
+recepcaoRoutes.get(
+  '/:id/xml',
+  requirePermission('nfe.read', 'entrada.manifest', 'admin.full'),
+  (req, res) => arquivosController.xml(req, res),
+);
+
+// PDF da nota (DANFE da NF-e, DANFSe da NFS-e nacional) desenhado a partir do XML.
+recepcaoRoutes.get(
+  '/:id/pdf',
+  requirePermission('nfe.read', 'entrada.manifest', 'admin.full'),
+  (req, res) => arquivosController.pdf(req, res),
 );
 
 // Detalhe de um documento recebido (cabeçalho + histórico de manifestações).

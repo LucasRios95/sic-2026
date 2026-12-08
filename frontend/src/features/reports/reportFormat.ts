@@ -105,7 +105,9 @@ function csvCell(column: ReportColumn, value: CellValue): string {
 }
 
 /** CSV das linhas filtradas, com os rótulos das colunas — o que está na tela. */
-export function toCsv(columns: ReportColumn[], rows: Row[]): string {
+export function toCsv(todas: ReportColumn[], rows: Row[]): string {
+  // Botões (arquivos) não vão para a planilha.
+  const columns = todas.filter((column) => column.format !== 'files');
   const header = columns.map((column) => column.label).join(';');
   const lines = rows.map((row) => columns.map((column) => csvCell(column, row[column.key])).join(';'));
   // BOM: o Excel abre UTF-8 com acento certo.

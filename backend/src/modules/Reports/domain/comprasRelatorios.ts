@@ -70,6 +70,7 @@ export function comprasPorNota(lidos: DocumentoLido[]): { totals: Totais; rows: 
   const rows: Linha[] = lidos.map(({ doc, xml }) => {
     const t = xml?.totais;
     return {
+      id: doc.id,
       numero: doc.numero,
       serie: doc.serie,
       data: doc.data,
@@ -84,10 +85,13 @@ export function comprasPorNota(lidos: DocumentoLido[]): { totals: Totais; rows: 
       valorPis: t?.valorPis ?? null,
       valorCofins: t?.valorCofins ?? null,
       valorFrete: t?.valorFrete ?? null,
+      valorSeguro: t?.valorSeguro ?? null,
+      valorOutros: t?.valorOutros ?? null,
       valorDesconto: t?.valorDesconto ?? null,
       valorProdutos: t?.valorProdutos ?? null,
       valorTotal: doc.valorTotal,
       xml: xml ? 'Completo' : 'Só resumo',
+      temXml: xml ? 1 : 0,
       status: doc.status,
     };
   });
@@ -101,6 +105,7 @@ export function comprasPorNota(lidos: DocumentoLido[]): { totals: Totais; rows: 
       valorIcms: soma('valorIcms'),
       valorIcmsSt: soma('valorIcmsSt'),
       valorIpi: soma('valorIpi'),
+      valorFrete: soma('valorFrete'),
       valorTotal: soma('valorTotal'),
     },
     rows,

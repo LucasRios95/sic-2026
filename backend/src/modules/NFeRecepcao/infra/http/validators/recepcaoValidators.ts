@@ -7,7 +7,10 @@ export const sincronizarRecebidosSchema = z.object({
   maxIterations: z.number().int().positive().max(50).optional(),
   resetCursor: z.boolean().optional(),
   /** nfe = SEFAZ (Distribuição DF-e); nfse = Portal Nacional (ADN). Default: as duas. */
-  fontes: z.array(z.enum(['nfe', 'nfse'])).min(1).optional(),
+  fontes: z
+    .array(z.enum(['nfe', 'nfse']))
+    .min(1)
+    .optional(),
 });
 
 export const importarXmlRecebidoSchema = z.object({
@@ -43,9 +46,20 @@ export const manifestarSchema = z
 
 export const listReceivedDocumentsQuerySchema = z.object({
   status: z.nativeEnum(ReceivedDocumentStatus).optional(),
-  emitenteCnpj: z.string().regex(/^\d{14}$/).optional(),
+  emitenteCnpj: z
+    .string()
+    .regex(/^\d{14}$/)
+    .optional(),
   from: z.string().datetime({ offset: true }).optional(),
   to: z.string().datetime({ offset: true }).optional(),
+  categoria: z.enum(['MERCADORIA', 'SERVICO', 'TRANSPORTE', 'OUTROS']).optional(),
+  search: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().positive().max(200).optional(),
   offset: z.coerce.number().int().nonnegative().optional(),
+});
+
+/** Download em lote (.zip): XML, PDF (DANFE/DANFSe) ou os dois, dos documentos escolhidos. */
+export const arquivosRecebidosSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1).max(500),
+  conteudo: z.enum(['xml', 'pdf', 'ambos']).default('xml'),
 });
