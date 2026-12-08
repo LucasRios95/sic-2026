@@ -58,6 +58,8 @@ export interface Product {
   codigo: string;
   /** GTIN/EAN (código de barras) — vai em cEAN/cEANTrib da NF-e. */
   codigoBarras?: string | null;
+  /** DUN-14 — código de barras da caixa. Fica no cadastro; não vai na NF-e. */
+  dun?: string | null;
   descricao: string;
   ncm: string;
   cest?: string | null;

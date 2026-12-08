@@ -156,6 +156,7 @@ export function ProductFormPage(): React.ReactElement {
 interface CreateFormState {
   codigo: string;
   codigoBarras: string;
+  dun: string;
   descricao: string;
   ncm: string;
   cest: string;
@@ -175,6 +176,7 @@ interface CreateFormState {
 const CREATE_INITIAL: CreateFormState = {
   codigo: '',
   codigoBarras: '',
+  dun: '',
   descricao: '',
   ncm: '',
   cest: '',
@@ -209,6 +211,7 @@ function CreateProductForm(): React.ReactElement {
       createProduct({
         codigo: form.codigo,
         codigoBarras: form.codigoBarras || null,
+        dun: form.dun || null,
         descricao: form.descricao,
         ncm: form.ncm,
         cest: form.cest || null,
@@ -267,13 +270,23 @@ function CreateProductForm(): React.ReactElement {
                   </Label>
                   <Input required value={form.codigo} onChange={(e) => setField('codigo', e.target.value)} />
                 </div>
-                <div className="space-y-1.5 md:col-span-2">
+                <div className="space-y-1.5">
                   <Label className="text-xs">GTIN/EAN — código de barras (opcional)</Label>
                   <Input
                     value={form.codigoBarras}
                     inputMode="numeric"
                     onChange={(e) => setField('codigoBarras', e.target.value.replace(/\D/g, ''))}
                     placeholder="8, 12, 13 ou 14 dígitos — vazio = SEM GTIN"
+                    maxLength={14}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">DUN-14 — código da caixa (opcional)</Label>
+                  <Input
+                    value={form.dun}
+                    inputMode="numeric"
+                    onChange={(e) => setField('dun', e.target.value.replace(/\D/g, ''))}
+                    placeholder="14 dígitos"
                     maxLength={14}
                   />
                 </div>
@@ -511,6 +524,7 @@ function EditProductForm({ productId }: { productId: string }): React.ReactEleme
 
   const [edit, setEdit] = useState({
     codigoBarras: '',
+    dun: '',
     descricao: '',
     ncm: '',
     cest: '',
@@ -527,6 +541,7 @@ function EditProductForm({ productId }: { productId: string }): React.ReactEleme
     const p = detailsQuery.data.product;
     setEdit({
       codigoBarras: p.codigoBarras ?? '',
+      dun: p.dun ?? '',
       descricao: p.descricao,
       ncm: p.ncm,
       cest: p.cest ?? '',
@@ -553,6 +568,7 @@ function EditProductForm({ productId }: { productId: string }): React.ReactEleme
     mutationFn: () =>
       updateProduct(productId, {
         codigoBarras: edit.codigoBarras || null,
+        dun: edit.dun || null,
         descricao: edit.descricao,
         ncm: edit.ncm,
         cest: edit.cest || null,
@@ -637,7 +653,7 @@ function EditProductForm({ productId }: { productId: string }): React.ReactEleme
                   <Label>Descrição</Label>
                   <Input value={edit.descricao} onChange={(e) => setEdit((f) => ({ ...f, descricao: e.target.value }))} />
                 </div>
-                <div className="col-span-2 space-y-1">
+                <div className="space-y-1">
                   <Label>GTIN/EAN — código de barras (opcional)</Label>
                   <Input
                     value={edit.codigoBarras}
@@ -645,6 +661,16 @@ function EditProductForm({ productId }: { productId: string }): React.ReactEleme
                     maxLength={14}
                     placeholder="8, 12, 13 ou 14 dígitos — vazio = SEM GTIN"
                     onChange={(e) => setEdit((f) => ({ ...f, codigoBarras: e.target.value.replace(/\D/g, '') }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>DUN-14 — código da caixa (opcional)</Label>
+                  <Input
+                    value={edit.dun}
+                    inputMode="numeric"
+                    maxLength={14}
+                    placeholder="14 dígitos"
+                    onChange={(e) => setEdit((f) => ({ ...f, dun: e.target.value.replace(/\D/g, '') }))}
                   />
                 </div>
                 <div className="space-y-1">

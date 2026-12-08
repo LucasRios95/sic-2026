@@ -30,6 +30,15 @@ export interface VinculoProduto {
 
 export const chaveVinculo = (cnpj: string, codigo: string): string => `${cnpj}|${codigo}`;
 
+/** Produto do cadastro achado pelo EAN ou DUN — sugestão de vínculo para o item comprado. */
+export interface ProdutoPorGtin {
+  productId: string;
+  codigo: string;
+  descricao: string;
+  /** Qual código do cadastro bateu: o EAN (unidade) ou o DUN (caixa). */
+  campo: 'EAN' | 'DUN';
+}
+
 export interface DocumentoLido {
   doc: CompraDocumento;
   xml: CompraXml | null;
@@ -103,6 +112,8 @@ interface AcumuladoProduto {
   cnpj: string;
   codigo: string;
   descricao: string;
+  ean: string | null;
+  eanTrib: string | null;
   ncm: string | null;
   unidade: string;
   notas: Set<string>;
@@ -124,10 +135,15 @@ interface AcumuladoProduto {
  *
  * Custo total = produtos − desconto + ST + IPI + frete + seguro + outras despesas,
  * ou seja, a parte do valor da nota que cabe ao item.
+ *
+ * EAN e EAN tributável são os do XML do fornecedor (cEAN/cEANTrib). Item ainda sem
+ * vínculo cujo código bate com o EAN ou o DUN de um produto do cadastro sai com a
+ * sugestão desse produto.
  */
 export function comprasPorProduto(
   lidos: DocumentoLido[],
   vinculos: Map<string, VinculoProduto> = new Map(),
+  produtosPorGtin: Map<string, ProdutoPorGtin> = new Map(),
 ): { totals: Totais; rows: Linha[] } {
   const grupos = new Map<string, AcumuladoProduto>();
 
@@ -142,6 +158,8 @@ export function comprasPorProduto(
           cnpj: doc.cnpj,
           codigo: item.codigo,
           descricao: item.descricao,
+          ean: item.ean,
+          eanTrib: item.eanTrib,
           ncm: item.ncm,
           unidade: item.unidade,
           notas: new Set(),
@@ -176,11 +194,16 @@ export function comprasPorProduto(
         ]),
       );
       if (doc.dhEmissao >= grupo.ultima) {
-        // Descrição e NCM da compra mais recente.
+        // Descrição, NCM e códigos de barras da compra mais recente (o que veio preenchido).
         grupo.ultima = doc.dhEmissao;
         grupo.ultimaData = doc.data;
         grupo.descricao = item.descricao;
         grupo.ncm = item.ncm;
+        grupo.ean = item.ean ?? grupo.ean;
+        grupo.eanTrib = item.eanTrib ?? grupo.eanTrib;
+      } else {
+        grupo.ean ??= item.ean;
+        grupo.eanTrib ??= item.eanTrib;
       }
     }
   }
@@ -189,11 +212,18 @@ export function comprasPorProduto(
     const quantidade = somaDecimal(grupo.quantidade, 4);
     const valorProdutos = somaDecimal(grupo.valorProdutos);
     const vinculo = vinculos.get(chaveVinculo(grupo.cnpj, grupo.codigo));
+    const sugestao = vinculo
+      ? undefined
+      : [grupo.ean, grupo.eanTrib]
+          .map((codigo) => (codigo ? produtosPorGtin.get(codigo) : undefined))
+          .find((produto) => produto !== undefined);
     return {
       fornecedor: grupo.fornecedor,
       cnpj: grupo.cnpj,
       codigo: grupo.codigo,
       descricao: grupo.descricao,
+      ean: grupo.ean,
+      eanTrib: grupo.eanTrib !== grupo.ean ? grupo.eanTrib : null,
       ncm: grupo.ncm,
       unidade: grupo.unidade,
       notas: grupo.notas.size,
@@ -215,6 +245,10 @@ export function comprasPorProduto(
         ? (Number(quantidade) * Number(vinculo.fatorConversao)).toFixed(4)
         : null,
       unidadeCadastro: vinculo?.produtoUnidade ?? null,
+      sugestaoProdutoId: sugestao?.productId ?? null,
+      sugestao: sugestao
+        ? `${sugestao.codigo} — ${sugestao.descricao} (pelo ${sugestao.campo})`
+        : null,
     };
   });
 
@@ -233,6 +267,7 @@ export function comprasPorProduto(
     totals: {
       produtos: rows.length,
       semVinculo: rows.filter((row) => !row.vinculoId).length,
+      comSugestao: rows.filter((row) => row.sugestaoProdutoId).length,
       notas: lidos.filter(({ xml }) => xml).length,
       semXml: lidos.filter(({ xml }) => !xml).length,
       valorProdutos: somaDecimal(linhas.map((linha) => linha.valorProdutos)),

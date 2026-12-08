@@ -7,6 +7,7 @@ import { Client } from 'pg';
 import {
   isValidCnpj,
   isValidCpf,
+  isValidGtin,
   normalizeDigits,
 } from '@shared/utils/document-validators';
 
@@ -627,7 +628,7 @@ async function importSuppliers(db: Db, dump: MysqlDump, companyId: string, munic
 const productByCodigo = new Map<string, { id: string; ncm: string }>();
 
 const PRODUCT_COLUMNS = [
-  'company_id', 'codigo', 'codigo_barras', 'descricao', 'ncm', 'origem',
+  'company_id', 'codigo', 'codigo_barras', 'dun', 'descricao', 'ncm', 'origem',
   'unidade_comercial', 'unidade_tributavel', 'cfop_padrao_saida', 'controla_estoque', 'estoque_atual', 'active',
 ];
 const TAX_RULE_COLUMNS = [
@@ -672,15 +673,25 @@ async function importProducts(db: Db, dump: MysqlDump, companyId: string, crt: s
     }
 
     const unidade = truncate((cleanText(p['UNIDADE']) ?? cleanText(p['UNIDADE_TRI']) ?? 'UN').toUpperCase(), 6, 'UN')!;
+    // EAN = CODBARRA_COMER; DUN-14 = CODBARRA_TRI quando difere. Dígito verificador errado
+    // não entra (a NF-e seria recusada); 14 dígitos no campo comercial é DUN da caixa.
     const barras = digits(p['CODBARRA_COMER']);
-    const codigoBarras = barras && barras.length >= 8 && barras.length <= 14 ? barras : null;
+    const trib = digits(p['CODBARRA_TRI']);
+    if (barras && !isValidGtin(barras)) {
+      warnings.push({ source: 'produto', legacyId: pk, reason: `EAN ${barras} inválido — ignorado`, raw: descricao });
+    }
+    const eanValido = barras && isValidGtin(barras) ? barras : null;
+    let codigoBarras = eanValido && eanValido.length < 14 ? eanValido : null;
+    let dun = trib && trib !== barras && trib.length === 14 && isValidGtin(trib) ? trib : null;
+    if (eanValido && eanValido.length === 14) dun ??= eanValido;
+    if (codigoBarras === dun) codigoBarras = null;
     const cfopSaidaRaw = digits(p['CFOPSAIDA']) ?? digits(p['CFOP']);
     const cfopSaida = cfopSaidaRaw && cfopSaidaRaw.length === 4 ? cfopSaidaRaw : null;
     const estoque = numStr(p['QUANTIDADE'], '0');
 
     prodRows.push({
       key: codigo,
-      values: [companyId, codigo, codigoBarras, descricao, ncm, 0, unidade, unidade, cfopSaida, true, estoque, true],
+      values: [companyId, codigo, codigoBarras, dun, descricao, ncm, 0, unidade, unidade, cfopSaida, true, estoque, true],
     });
     ncmByCodigo.set(codigo, ncm);
 
@@ -706,7 +717,7 @@ async function importProducts(db: Db, dump: MysqlDump, companyId: string, crt: s
 
   const r = await bulkUpsert(db, {
     table: 'products', columns: PRODUCT_COLUMNS, conflict: '(company_id, codigo)', keyCol: 'codigo',
-    update: ['codigo_barras', 'descricao', 'ncm', 'unidade_comercial', 'unidade_tributavel', 'cfop_padrao_saida', 'estoque_atual'],
+    update: ['codigo_barras', 'dun', 'descricao', 'ncm', 'unidade_comercial', 'unidade_tributavel', 'cfop_padrao_saida', 'estoque_atual'],
     rows: prodRows,
   });
   s.inserted = r.inserted;

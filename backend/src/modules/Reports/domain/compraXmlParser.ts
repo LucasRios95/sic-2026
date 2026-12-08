@@ -32,6 +32,10 @@ export interface CompraTotais {
 export interface CompraItem {
   codigo: string;
   descricao: string;
+  /** GTIN da unidade comercial (cEAN); nulo quando o fornecedor manda "SEM GTIN". */
+  ean: string | null;
+  /** GTIN da unidade tributável (cEANTrib) — às vezes é o DUN-14 da caixa. */
+  eanTrib: string | null;
   ncm: string | null;
   cfop: string | null;
   unidade: string;
@@ -117,6 +121,8 @@ function parseItem(det: Record<string, unknown>): CompraItem {
   return {
     codigo: text(prod.cProd) ?? '',
     descricao: text(prod.xProd) ?? '',
+    ean: gtin(prod.cEAN),
+    eanTrib: gtin(prod.cEANTrib),
     ncm: text(prod.NCM),
     cfop: text(prod.CFOP),
     unidade: text(prod.uCom) ?? '',
@@ -140,6 +146,12 @@ export function somaDecimal(values: Array<string | null | undefined>, casas = 2)
     0,
   );
   return (totalEscalado / escala).toFixed(casas);
+}
+
+/** cEAN/cEANTrib: só dígitos; "SEM GTIN", vazio ou zeros viram nulo. */
+function gtin(value: unknown): string | null {
+  const digits = (text(value) ?? '').replace(/\D/g, '');
+  return digits && !/^0+$/.test(digits) ? digits : null;
 }
 
 function money(value: unknown): string {

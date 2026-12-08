@@ -1,4 +1,3 @@
-import { env } from '@/env';
 import { useAuthStore } from '@/features/auth/auth-store';
 import { api } from '@/lib/api';
 
@@ -17,6 +16,7 @@ export type ReportType =
   | 'compras-fornecedor'
   | 'compras-produto'
   | 'estoque'
+  | 'materia-prima'
   | 'faturamento'
   | 'apuracao'
   | 'entradas'
@@ -40,32 +40,4 @@ export async function getReport(input: {
     method: 'GET',
     companyId: companyOrThrow(),
   });
-}
-
-export async function downloadReportCsv(input: {
-  type: ReportType;
-  from: string;
-  to: string;
-}): Promise<void> {
-  const params = new URLSearchParams({
-    from: input.from,
-    to: input.to,
-    format: 'csv',
-  });
-  const token = useAuthStore.getState().accessToken;
-  const response = await fetch(`${env.apiBaseUrl}/reports/${input.type}?${params.toString()}`, {
-    headers: {
-      Accept: 'text/csv',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      'X-Company-Id': companyOrThrow(),
-    },
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const blob = await response.blob();
-  const href = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = href;
-  anchor.download = `${input.type}-${input.from.slice(0, 10)}-${input.to.slice(0, 10)}.csv`;
-  anchor.click();
-  URL.revokeObjectURL(href);
 }

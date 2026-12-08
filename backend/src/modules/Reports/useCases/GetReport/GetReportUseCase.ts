@@ -13,14 +13,18 @@ import {
   comprasPorNota,
   comprasPorProduto,
   lerCompras,
+  type ProdutoPorGtin,
   type VinculoProduto,
 } from '@modules/Reports/domain/comprasRelatorios';
 import {
   type ComponenteFicha,
+  comprasVinculadas,
+  custoMedio,
   type MovimentoNota,
   movimentoEstoque,
   type ProdutoCadastro,
 } from '@modules/Reports/domain/estoqueRelatorio';
+import { materiaPrimaPorProduto } from '@modules/Reports/domain/materiaPrimaRelatorio';
 import { appDataSource } from '@shared/infra/typeorm/data-source';
 
 export type ReportType =
@@ -32,6 +36,7 @@ export type ReportType =
   | 'compras-fornecedor'
   | 'compras-produto'
   | 'estoque'
+  | 'materia-prima'
   | 'faturamento'
   | 'apuracao'
   | 'entradas'
@@ -46,6 +51,7 @@ export const REPORT_TYPES: ReportType[] = [
   'compras-fornecedor',
   'compras-produto',
   'estoque',
+  'materia-prima',
   'faturamento',
   'apuracao',
   'entradas',
@@ -116,6 +122,8 @@ export class GetReportUseCase {
         return this.comprasProduto(request);
       case 'estoque':
         return this.estoque(request);
+      case 'materia-prima':
+        return this.materiaPrima(request);
       case 'faturamento':
         return this.faturamento(request);
       case 'apuracao':
@@ -158,6 +166,8 @@ export class GetReportUseCase {
       .select('COALESCE(MAX(product.codigo), MAX(item.codigo))', 'codigo')
       .addSelect('COALESCE(MAX(product.descricao), MAX(item.descricao))', 'descricao')
       .addSelect('COALESCE(MAX(product.ncm), MAX(item.ncm))', 'ncm')
+      .addSelect('MAX(product.codigo_barras)', 'ean')
+      .addSelect('MAX(product.dun)', 'dun')
       .addSelect('item.unidade_comercial', 'unidade')
       .addSelect('COUNT(DISTINCT nfe.id)::int', 'notas')
       .addSelect('COALESCE(SUM(item.quantidade_comercial), 0)::text', 'quantidade')
@@ -425,12 +435,48 @@ export class GetReportUseCase {
 
   /** Compras por produto: itens dos XMLs agrupados por fornecedor + código + unidade. */
   private async comprasProduto(request: IRequest): Promise<ReportResponse> {
-    const [docs, vinculos] = await Promise.all([
+    const [docs, vinculos, produtosPorGtin] = await Promise.all([
       this.notasDeCompra(request),
       this.vinculosFornecedor(request.companyId),
+      this.produtosPorGtin(request.companyId),
     ]);
-    const { totals, rows } = comprasPorProduto(lerCompras(docs), vinculos);
+    const { totals, rows } = comprasPorProduto(lerCompras(docs), vinculos, produtosPorGtin);
     return this.response(request, totals, rows);
+  }
+
+  /**
+   * Produtos ativos do cadastro indexados pelo EAN e pelo DUN, para sugerir o vínculo do
+   * item comprado. Se o mesmo código estiver no EAN de um produto e no DUN de outro, vale
+   * o EAN.
+   */
+  private async produtosPorGtin(companyId: string): Promise<Map<string, ProdutoPorGtin>> {
+    const produtos = await appDataSource
+      .createQueryBuilder()
+      .from('products', 'product')
+      .where('product.company_id = :companyId', { companyId })
+      .andWhere('product.deleted_at IS NULL')
+      .andWhere('(product.codigo_barras IS NOT NULL OR product.dun IS NOT NULL)')
+      .select('product.id', 'productId')
+      .addSelect('product.codigo', 'codigo')
+      .addSelect('product.descricao', 'descricao')
+      .addSelect('product.codigo_barras', 'ean')
+      .addSelect('product.dun', 'dun')
+      .getRawMany<{
+        productId: string;
+        codigo: string;
+        descricao: string;
+        ean: string | null;
+        dun: string | null;
+      }>();
+
+    const mapa = new Map<string, ProdutoPorGtin>();
+    for (const { productId, codigo, descricao, dun } of produtos) {
+      if (dun && !mapa.has(dun)) mapa.set(dun, { productId, codigo, descricao, campo: 'DUN' });
+    }
+    for (const { productId, codigo, descricao, ean } of produtos) {
+      if (ean) mapa.set(ean, { productId, codigo, descricao, campo: 'EAN' });
+    }
+    return mapa;
   }
 
   /** Vínculos item do fornecedor → produto do cadastro, por CNPJ|código. */
@@ -466,66 +512,116 @@ export class GetReportUseCase {
     const [docs, vinculos, movimentos, fichas] = await Promise.all([
       this.notasDeCompra(request),
       this.vinculosFornecedor(request.companyId),
-      appDataSource
-        .createQueryBuilder()
-        .from('nfe_items', 'item')
-        .innerJoin('nfes', 'nfe', 'nfe.id = item.nfe_id')
-        .where('nfe.company_id = :companyId', { companyId: request.companyId })
-        .andWhere('nfe.status = :status', { status: DocumentStatus.AUTHORIZED })
-        .andWhere('nfe.finalidade IN (:...finalidades)', {
-          finalidades: [FinalidadeNFe.NORMAL, FinalidadeNFe.DEVOLUCAO],
-        })
-        .andWhere('item.product_id IS NOT NULL')
-        .andWhere("item.cfop !~ '^[1-7](922|933)$'")
-        .andWhere('nfe.dh_emissao BETWEEN :from AND :to', {
-          from: request.from,
-          to: request.to,
-        })
-        .select('item.product_id', 'productId')
-        .addSelect('nfe.tipo_operacao', 'tipo')
-        .addSelect('item.unidade_comercial', 'unidade')
-        .addSelect('SUM(item.quantidade_comercial)::text', 'quantidade')
-        .groupBy('item.product_id')
-        .addGroupBy('nfe.tipo_operacao')
-        .addGroupBy('item.unidade_comercial')
-        .getRawMany<MovimentoNota>(),
-      appDataSource
-        .createQueryBuilder()
-        .from('product_components', 'pc')
-        .where('pc.company_id = :companyId', { companyId: request.companyId })
-        .select('pc.product_id', 'productId')
-        .addSelect('pc.component_id', 'componentId')
-        .addSelect('pc.quantidade::text', 'quantidade')
-        .getRawMany<ComponenteFicha>(),
+      this.movimentosEmitidos(request),
+      this.fichasTecnicas(request.companyId),
     ]);
 
-    const ids = new Set<string>([
+    const produtos = await this.cadastroDosProdutos(request.companyId, [
       ...Array.from(vinculos.values()).map((vinculo) => vinculo.productId),
       ...movimentos.map((movimento) => movimento.productId),
       ...fichas.flatMap((ficha) => [ficha.productId, ficha.componentId]),
     ]);
-    const cadastro =
-      ids.size === 0
-        ? []
-        : await appDataSource
-            .createQueryBuilder()
-            .from('products', 'product')
-            .where('product.company_id = :companyId', { companyId: request.companyId })
-            .andWhere('product.id IN (:...ids)', { ids: Array.from(ids) })
-            .select('product.id', 'id')
-            .addSelect('product.codigo', 'codigo')
-            .addSelect('product.descricao', 'descricao')
-            .addSelect('product.unidade_comercial', 'unidade')
-            .getRawMany<ProdutoCadastro & { id: string }>();
 
     const { totals, rows } = movimentoEstoque({
       compras: lerCompras(docs),
       vinculos,
       movimentos,
       fichas,
-      produtos: new Map(cadastro.map(({ id, ...produto }) => [id, produto])),
+      produtos,
     });
     return this.response(request, totals, rows);
+  }
+
+  /**
+   * Matéria-prima por produto: consumo dos componentes da ficha técnica pelas saídas do
+   * período (mesmas notas do relatório de estoque), com o custo estimado pelo custo médio
+   * das compras vinculadas no período. Ver `materiaPrimaPorProduto`.
+   */
+  private async materiaPrima(request: IRequest): Promise<ReportResponse> {
+    const [docs, vinculos, movimentos, fichas] = await Promise.all([
+      this.notasDeCompra(request),
+      this.vinculosFornecedor(request.companyId),
+      this.movimentosEmitidos(request),
+      this.fichasTecnicas(request.companyId),
+    ]);
+    const saidas = movimentos.filter((movimento) => movimento.tipo === 'SAIDA');
+
+    const produtos = await this.cadastroDosProdutos(request.companyId, [
+      ...saidas.map((saida) => saida.productId),
+      ...fichas.flatMap((ficha) => [ficha.productId, ficha.componentId]),
+    ]);
+
+    const { porProduto } = comprasVinculadas(lerCompras(docs), vinculos);
+    const custos = new Map(
+      Array.from(porProduto.entries()).map(([productId, compra]) => [productId, custoMedio(compra)]),
+    );
+
+    const { totals, rows } = materiaPrimaPorProduto({ saidas, fichas, produtos, custos });
+    return this.response(request, totals, rows);
+  }
+
+  /**
+   * Quantidades das NF-e emitidas que movimentam estoque, por produto, tipo e unidade:
+   * autorizadas, finalidade normal ou devolução, item com produto do cadastro. Fora:
+   * simples faturamento (x922 — a mercadoria sai depois, na remessa) e serviço (x933).
+   */
+  private movimentosEmitidos(request: IRequest): Promise<MovimentoNota[]> {
+    return appDataSource
+      .createQueryBuilder()
+      .from('nfe_items', 'item')
+      .innerJoin('nfes', 'nfe', 'nfe.id = item.nfe_id')
+      .where('nfe.company_id = :companyId', { companyId: request.companyId })
+      .andWhere('nfe.status = :status', { status: DocumentStatus.AUTHORIZED })
+      .andWhere('nfe.finalidade IN (:...finalidades)', {
+        finalidades: [FinalidadeNFe.NORMAL, FinalidadeNFe.DEVOLUCAO],
+      })
+      .andWhere('item.product_id IS NOT NULL')
+      .andWhere("item.cfop !~ '^[1-7](922|933)$'")
+      .andWhere('nfe.dh_emissao BETWEEN :from AND :to', {
+        from: request.from,
+        to: request.to,
+      })
+      .select('item.product_id', 'productId')
+      .addSelect('nfe.tipo_operacao', 'tipo')
+      .addSelect('item.unidade_comercial', 'unidade')
+      .addSelect('SUM(item.quantidade_comercial)::text', 'quantidade')
+      .groupBy('item.product_id')
+      .addGroupBy('nfe.tipo_operacao')
+      .addGroupBy('item.unidade_comercial')
+      .getRawMany<MovimentoNota>();
+  }
+
+  private fichasTecnicas(companyId: string): Promise<ComponenteFicha[]> {
+    return appDataSource
+      .createQueryBuilder()
+      .from('product_components', 'pc')
+      .where('pc.company_id = :companyId', { companyId })
+      .select('pc.product_id', 'productId')
+      .addSelect('pc.component_id', 'componentId')
+      .addSelect('pc.quantidade::text', 'quantidade')
+      .getRawMany<ComponenteFicha>();
+  }
+
+  /** Código, descrição, unidade, EAN e DUN dos produtos citados, indexados pelo id. */
+  private async cadastroDosProdutos(
+    companyId: string,
+    productIds: string[],
+  ): Promise<Map<string, ProdutoCadastro>> {
+    const ids = Array.from(new Set(productIds));
+    if (ids.length === 0) return new Map();
+    const cadastro = await appDataSource
+      .createQueryBuilder()
+      .from('products', 'product')
+      .where('product.company_id = :companyId', { companyId })
+      .andWhere('product.id IN (:...ids)', { ids })
+      .select('product.id', 'id')
+      .addSelect('product.codigo', 'codigo')
+      .addSelect('product.descricao', 'descricao')
+      .addSelect('product.unidade_comercial', 'unidade')
+      .addSelect('product.codigo_barras', 'ean')
+      .addSelect('product.dun', 'dun')
+      .getRawMany<ProdutoCadastro & { id: string }>();
+    return new Map(cadastro.map(({ id, ...produto }) => [id, produto]));
   }
 
   /**

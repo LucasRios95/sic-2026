@@ -54,6 +54,7 @@ export interface ICreateProductDTO {
   companyId: string;
   codigo: string;
   codigoBarras?: string | null;
+  dun?: string | null;
   descricao: string;
   ncm: string;
   cest?: string | null;

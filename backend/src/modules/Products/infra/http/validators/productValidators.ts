@@ -121,6 +121,12 @@ export const createProductSchema = z.object({
     .refine(isValidGtin, 'GTIN/EAN inválido — dígito verificador não confere')
     .optional()
     .nullable(),
+  dun: z
+    .string()
+    .regex(/^\d{14}$/, 'DUN-14 deve ter 14 dígitos')
+    .refine(isValidGtin, 'DUN-14 inválido — dígito verificador não confere')
+    .optional()
+    .nullable(),
   descricao: z.string().min(2).max(300),
   ncm: z.string().regex(/^\d{8}$/, 'NCM deve ter 8 dígitos'),
   cest: z.string().regex(/^\d{7}$/).optional().nullable(),

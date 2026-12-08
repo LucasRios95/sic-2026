@@ -45,6 +45,7 @@ export async function listProducts(filter: ListProductsFilter = {}): Promise<{
 export interface CreateProductPayload {
   codigo: string;
   codigoBarras?: string | null;
+  dun?: string | null;
   descricao: string;
   ncm: string;
   cest?: string | null;

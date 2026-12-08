@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, ChevronDown } from 'lucide-react';
+import { useEffect } from 'react';
 
 import { useAuthStore } from '@/features/auth/auth-store';
 import { listCompanies } from '@/features/companies/companies-api';
@@ -35,6 +36,14 @@ export function CompanySwitcher(): React.ReactElement | null {
   const accessible = user?.accessibleCompanyIds ?? [];
   const hasGlobal = accessible.includes(GLOBAL_COMPANY_ID);
   const options = companies.filter((c) => hasGlobal || accessible.includes(c.id));
+
+  // Uma só empresa visível (ex.: acesso global num tenant com uma empresa): ela é a ativa.
+  // O login só pré-seleciona quando o usuário tem exatamente um vínculo, e sem isso as
+  // chamadas por empresa falhavam com "Empresa não selecionada" mesmo com o nome no topo.
+  const unica = options.length === 1 ? options[0].id : null;
+  useEffect(() => {
+    if (unica && selectedCompanyId !== unica) setCompany(unica);
+  }, [unica, selectedCompanyId, setCompany]);
 
   if (options.length === 0) return null;
 

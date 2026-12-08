@@ -238,9 +238,9 @@ export function AppLayout(): React.ReactElement {
   );
 
   return (
-    <div className="min-h-screen flex bg-background">
+    <div className="min-h-screen flex bg-background print:block print:bg-white">
       {/* Sidebar desktop */}
-      <div className="hidden md:block sticky top-0 h-screen">{sidebar}</div>
+      <div className="hidden md:block sticky top-0 h-screen print:hidden">{sidebar}</div>
 
       {/* Drawer mobile */}
       {mobileOpen && (
@@ -256,7 +256,7 @@ export function AppLayout(): React.ReactElement {
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-background border-b border-border px-4 lg:px-6 py-3 flex items-center justify-between sticky top-0 z-30">
+        <header className="bg-background border-b border-border px-4 lg:px-6 py-3 flex items-center justify-between sticky top-0 z-30 print:hidden">
           <button
             type="button"
             onClick={() => setMobileOpen((v) => !v)}
@@ -278,7 +278,7 @@ export function AppLayout(): React.ReactElement {
           </div>
         </header>
 
-        <main className="flex-1 overflow-auto">
+        <main className="flex-1 overflow-auto print:overflow-visible">
           <Outlet />
         </main>
       </div>

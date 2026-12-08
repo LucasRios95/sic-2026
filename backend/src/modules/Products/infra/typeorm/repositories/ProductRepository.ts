@@ -49,7 +49,7 @@ export class ProductRepository implements IProductRepository {
     if (ncm) qb.andWhere('p.ncm = :ncm', { ncm });
     if (search) {
       // f_unaccent(lower(...)) pra acentos + índice GIN trigram em descricao/codigo.
-      // codigo_barras é match exato (sem normalização — é número impresso).
+      // codigo_barras e dun são match exato (sem normalização — é número impresso).
       qb.andWhere(
         new Brackets((b) => {
           b.where(
@@ -57,7 +57,8 @@ export class ProductRepository implements IProductRepository {
             { term: `%${search}%` },
           )
             .orWhere(`lower(p.codigo) LIKE lower(:term)`, { term: `%${search}%` })
-            .orWhere('p.codigo_barras = :exact', { exact: search });
+            .orWhere('p.codigo_barras = :exact', { exact: search })
+            .orWhere('p.dun = :exact', { exact: search });
         }),
       );
     }

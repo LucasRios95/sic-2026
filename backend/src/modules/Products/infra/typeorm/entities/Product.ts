@@ -30,6 +30,7 @@ import { ProductTaxRule } from './ProductTaxRule';
 @Index('uq_products_company_codigo', ['companyId', 'codigo'], { unique: true })
 @Index('idx_products_company_ncm', ['companyId', 'ncm'])
 @Index('idx_products_codigo_barras', ['codigoBarras'])
+@Index('idx_products_dun', ['dun'])
 export class Product extends BaseEntity {
   @Column({ name: 'company_id', type: 'uuid' })
   companyId!: string;
@@ -43,6 +44,10 @@ export class Product extends BaseEntity {
 
   @Column({ name: 'codigo_barras', type: 'varchar', length: 14, nullable: true })
   codigoBarras?: string | null;
+
+  /// DUN-14: GTIN da caixa (embalagem de transporte). Não vai na NF-e — cEAN/cEANTrib levam o EAN.
+  @Column({ type: 'varchar', length: 14, nullable: true })
+  dun?: string | null;
 
   @Column({ type: 'varchar', length: 300 })
   descricao!: string;

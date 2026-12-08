@@ -19,6 +19,61 @@ export interface ProdutoCadastro {
   codigo: string;
   descricao: string;
   unidade: string;
+  ean?: string | null;
+  dun?: string | null;
+}
+
+/** Quanto foi comprado de cada produto (já convertido pelo fator do vínculo) e a que custo. */
+export interface CompraProduto {
+  comprado: number;
+  custoCompras: string[];
+}
+
+/**
+ * Compras por produto do cadastro: itens das NF-e de compra com XML completo e vínculo
+ * (CNPJ + código do fornecedor), × fator de conversão. Custo = produtos − desconto + ST +
+ * IPI + frete + seguro + outras despesas do item. Devolve também os itens sem vínculo.
+ */
+export function comprasVinculadas(
+  compras: DocumentoLido[],
+  vinculos: Map<string, VinculoProduto>,
+): { porProduto: Map<string, CompraProduto>; semVinculo: Set<string> } {
+  const porProduto = new Map<string, CompraProduto>();
+  const semVinculo = new Set<string>();
+  for (const { doc, xml } of compras) {
+    if (!xml) continue;
+    for (const item of xml.itens) {
+      const vinculo = vinculos.get(chaveVinculo(doc.cnpj, item.codigo));
+      if (!vinculo) {
+        semVinculo.add(chaveVinculo(doc.cnpj, item.codigo));
+        continue;
+      }
+      let alvo = porProduto.get(vinculo.productId);
+      if (!alvo) {
+        alvo = { comprado: 0, custoCompras: [] };
+        porProduto.set(vinculo.productId, alvo);
+      }
+      alvo.comprado += Number(item.quantidade) * Number(vinculo.fatorConversao);
+      alvo.custoCompras.push(
+        somaDecimal([
+          item.valorProdutos,
+          `-${item.valorDesconto}`,
+          item.valorIcmsSt,
+          item.valorIpi,
+          item.valorFrete,
+          item.valorSeguro,
+          item.valorOutros,
+        ]),
+      );
+    }
+  }
+  return { porProduto, semVinculo };
+}
+
+/** Custo médio de compra por unidade do cadastro; nulo sem compra no período. */
+export function custoMedio(compra: CompraProduto | undefined): number | null {
+  if (!compra || compra.comprado <= 0) return null;
+  return Number(somaDecimal(compra.custoCompras)) / compra.comprado;
 }
 
 interface Acumulado {
@@ -68,29 +123,11 @@ export function movimentoEstoque(input: {
   };
 
   // Compras (NF-e de fornecedores com XML completo).
-  const semVinculo = new Set<string>();
-  for (const { doc, xml } of input.compras) {
-    if (!xml) continue;
-    for (const item of xml.itens) {
-      const vinculo = input.vinculos.get(chaveVinculo(doc.cnpj, item.codigo));
-      if (!vinculo) {
-        semVinculo.add(chaveVinculo(doc.cnpj, item.codigo));
-        continue;
-      }
-      const alvo = acumulado(vinculo.productId);
-      alvo.comprado += Number(item.quantidade) * Number(vinculo.fatorConversao);
-      alvo.custoCompras.push(
-        somaDecimal([
-          item.valorProdutos,
-          `-${item.valorDesconto}`,
-          item.valorIcmsSt,
-          item.valorIpi,
-          item.valorFrete,
-          item.valorSeguro,
-          item.valorOutros,
-        ]),
-      );
-    }
+  const { porProduto, semVinculo } = comprasVinculadas(input.compras, input.vinculos);
+  for (const [productId, compra] of porProduto) {
+    const alvo = acumulado(productId);
+    alvo.comprado += compra.comprado;
+    alvo.custoCompras.push(...compra.custoCompras);
   }
 
   // Ficha técnica indexada pelo produto.
@@ -140,6 +177,8 @@ export function movimentoEstoque(input: {
         codigo: cadastro?.codigo ?? '',
         descricao: cadastro?.descricao ?? 'Produto não encontrado',
         unidade: cadastro?.unidade ?? '',
+        ean: cadastro?.ean ?? null,
+        dun: cadastro?.dun ?? null,
         tipo: fichaPorProduto.has(productId) ? 'Produzido' : 'Comprado',
         comprado: q(item.comprado),
         outrasEntradas: q(item.outrasEntradas),

@@ -29,6 +29,8 @@ export interface ItemFornecedor {
   vinculoId: string | null;
   produtoId: string | null;
   fatorConversao: string | null;
+  /** Produto do cadastro com o mesmo EAN/DUN do item — pré-selecionado quando não há vínculo. */
+  sugestaoProdutoId?: string | null;
 }
 
 /**
@@ -49,7 +51,7 @@ export function VincularProdutoDialog({
   const [unidadeCadastro, setUnidadeCadastro] = useState('');
 
   useEffect(() => {
-    setProductId(item?.produtoId ?? '');
+    setProductId(item?.produtoId ?? item?.sugestaoProdutoId ?? '');
     setFator(toDecimalInput(item?.fatorConversao ? Number(item.fatorConversao).toString() : '1'));
   }, [item]);
 
@@ -117,6 +119,12 @@ export function VincularProdutoDialog({
                 placeholder="Buscar por código ou descrição…"
                 emptyHint="Nenhum produto encontrado."
               />
+              {!item.produtoId && item.sugestaoProdutoId && productId === item.sugestaoProdutoId && (
+                <p className="text-xs text-muted-foreground">
+                  Sugerido porque o EAN/DUN da nota do fornecedor é o deste produto — confira e
+                  ajuste a conversão antes de salvar.
+                </p>
+              )}
             </div>
 
             <div className="space-y-1.5">

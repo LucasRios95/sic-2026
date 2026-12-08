@@ -29,7 +29,8 @@ import { NFeNewPage } from '@/pages/NFeNewPage';
 import { ProductFormPage } from '@/pages/ProductFormPage';
 import { ProductsPage } from '@/pages/ProductsPage';
 import { ReceivedDocumentDetailsPage } from '@/pages/ReceivedDocumentDetailsPage';
-import { ReportsPage } from '@/pages/ReportsPage';
+import { ReportPage } from '@/pages/ReportPage';
+import { ReportsHubPage } from '@/pages/ReportsHubPage';
 import { SelectCompanyPage } from '@/pages/SelectCompanyPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { TaxBenefitsPage } from '@/pages/TaxBenefitsPage';
@@ -291,7 +292,13 @@ const receivedDocumentDetailsRoute = createRoute({
 const reportsRoute = createRoute({
   getParentRoute: () => appLayoutRoute,
   path: '/reports',
-  component: ReportsPage,
+  component: ReportsHubPage,
+});
+
+const reportRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/reports/$type',
+  component: ReportPage,
 });
 
 const routeTree = rootRoute.addChildren([
@@ -321,6 +328,7 @@ const routeTree = rootRoute.addChildren([
     inboxRecebidosRoute,
     receivedDocumentDetailsRoute,
     reportsRoute,
+    reportRoute,
     taxParamsRoute,
     taxParamNewRoute,
     taxParamEditRoute,
