@@ -1,5 +1,6 @@
 import { Router } from 'express';
 
+import { ConsultarSituacaoNFeController } from '@modules/NFe/useCases/ConsultarSituacaoNFe/ConsultarSituacaoNFeController';
 import { CancelarNFeController } from '@modules/NFe/useCases/CancelarNFe/CancelarNFeController';
 import { DeleteNFeController } from '@modules/NFe/useCases/DeleteNFe/DeleteNFeController';
 import { DownloadXmlController } from '@modules/NFe/useCases/DownloadXml/DownloadXmlController';
@@ -40,6 +41,7 @@ const statusServicoController = new StatusServicoController();
 const emitirController = new EmitirNFeController();
 const cancelarController = new CancelarNFeController();
 const deleteController = new DeleteNFeController();
+const consultarSituacaoController = new ConsultarSituacaoNFeController();
 const cceController = new EmitirCceController();
 const epecController = new EmitirEpecController();
 const inutilizarController = new InutilizarNumeracaoController();
@@ -120,6 +122,14 @@ nfeRoutes.post(
   requirePermission('nfe.cancel', 'admin.full'),
   validate({ body: cancelarNFeSchema }),
   (req, res) => cancelarController.handle(req, res),
+);
+
+// Destrava NF-e em PROCESSING (falha de comunicação na transmissão): consulta a situação
+// na SEFAZ pela chave. Autorizada → AUTHORIZED; não consta → REJECTED (reemitir/excluir).
+nfeRoutes.post(
+  '/:id/consultar-sefaz',
+  requirePermission('nfe.emit', 'admin.full'),
+  (req, res) => consultarSituacaoController.handle(req, res),
 );
 
 // Exclusão local — só para NF-e que nunca produziu efeito fiscal (DRAFT/PENDING/REJECTED/...).

@@ -11,6 +11,14 @@ import { DocumentStatus } from '../../domain/nfe-enums';
 import { SefazSoapClient } from '../../infra/sefaz/SefazSoapClient';
 import { NFe } from '../../infra/typeorm/entities/NFe';
 import { INFeRepository } from '../../repositories/INFeRepository';
+import { ISefazTransmissionRepository } from '../../repositories/ISefazTransmissionRepository';
+
+/**
+ * Idade mínima (desde a falha de transmissão) para tratar o cStat 217 como definitivo.
+ * A autorização é síncrona (indSinc=1): se a nota tivesse chegado, a SEFAZ já a teria
+ * na base bem antes disso. A folga cobre só o atraso de replicação da consulta.
+ */
+const NAO_CONSTA_DEFINITIVO_APOS_MS = 3 * 60_000;
 
 interface IRequest {
   nfeId: string;
@@ -21,6 +29,7 @@ interface IResponse {
   nfe: NFe;
   resolved: boolean;
   cStat: string | null;
+  xMotivo?: string | null;
 }
 
 /**
@@ -39,9 +48,14 @@ interface IResponse {
  *   101  Cancelada
  *   105  Em processamento (mantém PROCESSING)
  *   110, 205, 301, 302  Denegada
- *   217  Documento não consta na base de dados — pode ser "ainda não chegou" ou
- *        "nunca foi recebida". Tratamos como PROCESSING para outra rodada decidir.
- *   demais  → REJECTED
+ *   217  Documento não consta na base de dados. Logo após a falha pode ser "ainda não
+ *        chegou" (mantém PROCESSING); passada a folga de NAO_CONSTA_DEFINITIVO_APOS_MS a
+ *        transmissão comprovadamente não chegou → REJECTED, o que libera reemitir/excluir
+ *        com a mesma numeração.
+ *   demais  → mantém PROCESSING. A consulta por chave nunca devolve a rejeição da nota
+ *        (nota rejeitada não fica na base — vem 217); qualquer outro código é falha da
+ *        PRÓPRIA consulta (108/109 serviço paralisado, 656 consumo indevido, ...). Tratar
+ *        isso como rejeição liberaria a exclusão de uma nota possivelmente autorizada.
  */
 @injectable()
 export class ReconcileNFeUseCase {
@@ -60,6 +74,9 @@ export class ReconcileNFeUseCase {
 
     @inject(NotificationService)
     private readonly notifications: NotificationService,
+
+    @inject('SefazTransmissionRepository')
+    private readonly transmissionRepo: ISefazTransmissionRepository,
   ) {}
 
   async execute(request: IRequest): Promise<IResponse> {
@@ -97,28 +114,39 @@ export class ReconcileNFeUseCase {
     });
 
     const cStat = result.cStat ?? null;
-    const xMotivo = result.xMotivo ?? null;
-    const newStatus = mapConsultaCStatToStatus(cStat, nfe.status);
+    let xMotivo = result.xMotivo ?? null;
+    const idleMs = nfe.updatedAt ? Date.now() - new Date(nfe.updatedAt).getTime() : 0;
+    const newStatus = mapConsultaCStatToStatus(cStat, nfe.status, idleMs);
 
     if (newStatus === nfe.status) {
       // Ainda não resolveu — registra a tentativa e devolve sem update.
-      logger.info({ nfeId: nfe.id, cStat }, 'NFe ainda em PROCESSING após consulta');
-      return { nfe, resolved: false, cStat };
+      logger.info({ nfeId: nfe.id, cStat, xMotivo }, 'NFe ainda em PROCESSING após consulta');
+      return { nfe, resolved: false, cStat, xMotivo };
     }
 
+    if (cStat === '217') {
+      xMotivo =
+        'NF-e não consta na SEFAZ (cStat 217): a transmissão não chegou. ' +
+        'Reemita com a mesma numeração ou exclua a nota.';
+    }
+
+    const authorized = newStatus === DocumentStatus.AUTHORIZED;
+    // Notas que falharam antes da correção guardaram o XML SEM assinatura; o assinado
+    // de verdade ficou no envelope registrado em SefazTransmission.
+    const signedXml = authorized ? await this.resolveSignedXml(nfe) : nfe.xmlAssinado;
     const protocolo = extractProtocolo(result.responseXml);
     const updated = await this.nfeRepository.update(nfe.id, {
       status: newStatus,
       cStat,
       xMotivo,
-      protocoloAutorizacao:
-        newStatus === DocumentStatus.AUTHORIZED ? protocolo : nfe.protocoloAutorizacao,
-      dhAutorizacao:
-        newStatus === DocumentStatus.AUTHORIZED ? new Date() : nfe.dhAutorizacao,
-      xmlAutorizado:
-        newStatus === DocumentStatus.AUTHORIZED
-          ? buildNfeProcXml(nfe.xmlAssinado ?? '', result.responseXml) ?? result.responseXml
-          : nfe.xmlAutorizado,
+      xmlAssinado: signedXml ?? nfe.xmlAssinado,
+      protocoloAutorizacao: authorized ? protocolo : nfe.protocoloAutorizacao,
+      dhAutorizacao: authorized
+        ? extractDhRecbto(result.responseXml) ?? new Date()
+        : nfe.dhAutorizacao,
+      xmlAutorizado: authorized
+        ? buildNfeProcXml(signedXml ?? '', result.responseXml) ?? result.responseXml
+        : nfe.xmlAutorizado,
     });
 
     await this.audit.record({
@@ -147,7 +175,27 @@ export class ReconcileNFeUseCase {
       });
     }
 
-    return { nfe: updated, resolved: true, cStat };
+    return { nfe: updated, resolved: true, cStat, xMotivo };
+  }
+
+  /**
+   * XML assinado da NF-e. Se o que está na nota não tem `<Signature>`, recupera do
+   * envelope da última transmissão de autorização (que sempre leva a NF-e assinada).
+   */
+  private async resolveSignedXml(nfe: NFe): Promise<string | null> {
+    if (nfe.xmlAssinado && nfe.xmlAssinado.includes('<Signature')) return nfe.xmlAssinado;
+    try {
+      const transmissions = await this.transmissionRepo.listByNFe(nfe.companyId, nfe.id);
+      for (const t of [...transmissions].reverse()) {
+        if (t.servico !== 'NFeAutorizacao4' || !t.requestXml) continue;
+        const match = t.requestXml.match(/<NFe[\s>][\s\S]*<\/NFe>/);
+        if (match && match[0].includes('<Signature')) return match[0];
+      }
+    } catch (err) {
+      logger.warn({ err, nfeId: nfe.id }, 'Falha ao recuperar XML assinado da transmissão');
+    }
+    logger.warn({ nfeId: nfe.id }, 'NF-e autorizada na reconciliação sem XML assinado disponível');
+    return nfe.xmlAssinado ?? null;
   }
 
   private async findOrThrow(nfeId: string): Promise<NFe> {
@@ -174,16 +222,25 @@ export class ReconcileNFeUseCase {
 function mapConsultaCStatToStatus(
   cStat: string | null,
   currentStatus: DocumentStatus,
+  idleMs: number,
 ): DocumentStatus {
   if (!cStat) return currentStatus;
-  if (cStat === '100') return DocumentStatus.AUTHORIZED;
-  if (cStat === '101') return DocumentStatus.CANCELLED;
-  if (cStat === '105') return DocumentStatus.PROCESSING;
-  if (cStat === '217') return DocumentStatus.PROCESSING; // ainda não recebida — tenta de novo
+  if (cStat === '100' || cStat === '150') return DocumentStatus.AUTHORIZED;
+  if (['101', '151', '155'].includes(cStat)) return DocumentStatus.CANCELLED;
   if (['110', '205', '301', '302'].includes(cStat)) return DocumentStatus.DENIED;
-  // Demais códigos não-felizes: rejeição definitiva. A SEFAZ tem ~700 códigos de rejeição,
-  // a NFe simplesmente não estava válida.
-  return DocumentStatus.REJECTED;
+  if (cStat === '217') {
+    // Não consta: definitivo só depois da folga; antes disso pode ser atraso da SEFAZ.
+    return idleMs >= NAO_CONSTA_DEFINITIVO_APOS_MS ? DocumentStatus.REJECTED : currentStatus;
+  }
+  // 105 (em processamento) e qualquer falha da própria consulta: nada se sabe sobre a nota.
+  return currentStatus;
+}
+
+function extractDhRecbto(xml: string): Date | null {
+  const match = xml.match(/<dhRecbto>([^<]+)<\/dhRecbto>/);
+  if (!match) return null;
+  const d = new Date(match[1]);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 function extractProtocolo(xml: string): string | null {

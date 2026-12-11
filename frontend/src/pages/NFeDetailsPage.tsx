@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
+import { toast } from 'sonner';
 
 import { listCertificates } from '@/features/certificates/certificates-api';
 import {
   cancelNFe,
+  consultarSefazNFe,
   deleteNFe,
+  describeConsultaSefaz,
   downloadNFeXml,
   emitirCce,
   generateDanfe,
@@ -118,6 +121,18 @@ export function NFeDetailsPage(): React.ReactElement {
     onError: (e) => setActionError(formatActionError(e, 'Falha ao enviar e-mail.')),
   });
 
+  const consultaMutation = useMutation({
+    mutationFn: () => consultarSefazNFe(id),
+    onSuccess: (result) => {
+      setActionError(null);
+      const { ok, message } = describeConsultaSefaz(result);
+      if (ok) toast.success(message);
+      else toast.warning(message);
+      void queryClient.invalidateQueries({ queryKey: ['nfe'] });
+    },
+    onError: (e) => setActionError(formatActionError(e, 'Falha ao consultar a SEFAZ.')),
+  });
+
   const deleteMutation = useMutation({
     mutationFn: () => deleteNFe(id),
     onSuccess: () => {
@@ -141,7 +156,9 @@ export function NFeDetailsPage(): React.ReactElement {
   const canCancel = isAuthorized;
   const cancelForaDoPrazo = isAuthorized && hoursSinceAuth > 24;
   // Reemissão: válida para NFe rejeitada ou que ficou pendente sem certificado
-  // (PENDING). Para PROCESSING o caminho correto é esperar a reconciliação.
+  // (PENDING). Para PROCESSING o caminho é "Consultar SEFAZ": se a nota não chegou
+  // lá, vira REJECTED e estas ações aparecem.
+  const canConsultarSefaz = nfe.status === 'PROCESSING';
   const canReissue = nfe.status === 'REJECTED' || nfe.status === 'PENDING' || nfe.status === 'DENIED';
   // Exclusão local: só status que nunca produziram efeito fiscal na SEFAZ.
   // Espelha a lista do DeleteNFeUseCase.DELETABLE_STATUSES.
@@ -218,6 +235,16 @@ export function NFeDetailsPage(): React.ReactElement {
               Baixar XML
             </Button>
           ) : null}
+          {canConsultarSefaz ? (
+            <Button
+              variant="primary"
+              onClick={() => consultaMutation.mutate()}
+              loading={consultaMutation.isPending}
+              title="Pergunta à SEFAZ se esta nota foi autorizada. Se não chegou lá, libera Reemitir e Excluir."
+            >
+              Consultar SEFAZ
+            </Button>
+          ) : null}
           {canReissue ? (
             <Button
               variant="primary"
@@ -251,6 +278,17 @@ export function NFeDetailsPage(): React.ReactElement {
             <pre className="whitespace-pre-wrap break-words font-mono text-xs text-destructive">
               {actionError}
             </pre>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {canConsultarSefaz ? (
+        <Card className="border-amber-300 bg-amber-50">
+          <CardContent className="pt-6 text-sm text-amber-900">
+            A transmissão desta nota falhou por comunicação com a SEFAZ e não sabemos se ela
+            foi autorizada. Clique em <strong>Consultar SEFAZ</strong>: se a nota não chegou
+            lá, ela é liberada para <strong>Reemitir</strong> ou <strong>Excluir</strong>; se
+            chegou, passa a constar como autorizada.
           </CardContent>
         </Card>
       ) : null}

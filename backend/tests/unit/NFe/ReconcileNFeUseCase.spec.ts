@@ -11,7 +11,9 @@ import { ICompanyRepository } from '@modules/Companies/repositories/ICompanyRepo
 import { DocumentStatus } from '@modules/NFe/domain/nfe-enums';
 import { NFe } from '@modules/NFe/infra/typeorm/entities/NFe';
 import { SefazSoapClient } from '@modules/NFe/infra/sefaz/SefazSoapClient';
+import { SefazTransmission } from '@modules/NFe/infra/typeorm/entities/SefazTransmission';
 import { INFeRepository } from '@modules/NFe/repositories/INFeRepository';
+import { ISefazTransmissionRepository } from '@modules/NFe/repositories/ISefazTransmissionRepository';
 import { ReconcileNFeUseCase } from '@modules/NFe/useCases/ReconcileNFe/ReconcileNFeUseCase';
 import { NotificationService } from '@modules/Notifications/NotificationService';
 import { INotificationRepository } from '@modules/Notifications/repositories/INotificationRepository';
@@ -27,7 +29,11 @@ function nfeProcessing(): NFe {
   } as unknown as NFe;
 }
 
-function setup(soapResponse: Partial<Awaited<ReturnType<SefazSoapClient['call']>>>, initial = nfeProcessing()) {
+function setup(
+  soapResponse: Partial<Awaited<ReturnType<SefazSoapClient['call']>>>,
+  initial = nfeProcessing(),
+  transmissions: Partial<SefazTransmission>[] = [],
+) {
   const nfeRepo: INFeRepository = {
     findByIdempotencyKey: vi.fn(),
     findById: vi.fn(),
@@ -72,7 +78,19 @@ function setup(soapResponse: Partial<Awaited<ReturnType<SefazSoapClient['call']>
     markAllAsRead: vi.fn(),
   } as unknown as INotificationRepository);
 
-  const useCase = new ReconcileNFeUseCase(nfeRepo, companyRepo, soap, audit, notifications);
+  const transmissionRepo = {
+    create: vi.fn(),
+    listByNFe: vi.fn(async () => transmissions),
+  } as unknown as ISefazTransmissionRepository;
+
+  const useCase = new ReconcileNFeUseCase(
+    nfeRepo,
+    companyRepo,
+    soap,
+    audit,
+    notifications,
+    transmissionRepo,
+  );
   return { useCase, nfeRepo, soap };
 }
 
@@ -107,11 +125,42 @@ describe('ReconcileNFeUseCase', () => {
     expect(nfeRepo.update).not.toHaveBeenCalled();
   });
 
-  it('cStat 217 (não consta): mantém PROCESSING para nova tentativa', async () => {
-    const { useCase, nfeRepo } = setup({ cStat: '217', xMotivo: 'Não consta' });
+  it('cStat 217 logo após a falha: mantém PROCESSING para nova tentativa', async () => {
+    const recente = { ...nfeProcessing(), updatedAt: new Date() } as NFe;
+    const { useCase, nfeRepo } = setup({ cStat: '217', xMotivo: 'Não consta' }, recente);
     const result = await useCase.execute({ nfeId: 'nfe-1', certificateVaultRef: 'm:c' });
     expect(result.resolved).toBe(false);
     expect(nfeRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('cStat 217 passada a folga: transmissão não chegou → REJECTED (libera reemitir/excluir)', async () => {
+    const antiga = { ...nfeProcessing(), updatedAt: new Date(Date.now() - 10 * 60_000) } as NFe;
+    const { useCase } = setup({ cStat: '217', xMotivo: 'Não consta' }, antiga);
+    const result = await useCase.execute({ nfeId: 'nfe-1', certificateVaultRef: 'm:c' });
+    expect(result.resolved).toBe(true);
+    expect(result.nfe.status).toBe(DocumentStatus.REJECTED);
+    expect(result.nfe.cStat).toBe('217');
+  });
+
+  it('cStat 100 com XML sem assinatura: recupera o assinado do envelope transmitido', async () => {
+    const semAssinatura = { ...nfeProcessing(), xmlAssinado: '<NFe><infNFe/></NFe>' } as NFe;
+    const assinado = '<NFe xmlns="x"><infNFe/><Signature>s</Signature></NFe>';
+    const { useCase, nfeRepo } = setup(
+      {
+        cStat: '100',
+        responseXml: '<retConsSitNFe><protNFe><infProt><nProt>9</nProt></infProt></protNFe></retConsSitNFe>',
+      },
+      semAssinatura,
+      [{ servico: 'NFeAutorizacao4', requestXml: `<enviNFe>${assinado}</enviNFe>` }],
+    );
+    await useCase.execute({ nfeId: 'nfe-1', certificateVaultRef: 'm:c' });
+    expect(nfeRepo.update).toHaveBeenCalledWith(
+      'nfe-1',
+      expect.objectContaining({
+        xmlAssinado: assinado,
+        xmlAutorizado: expect.stringContaining('<Signature>s</Signature>'),
+      }),
+    );
   });
 
   it('cStat 110 (denegada): marca DENIED', async () => {
@@ -120,10 +169,12 @@ describe('ReconcileNFeUseCase', () => {
     expect(result.nfe.status).toBe(DocumentStatus.DENIED);
   });
 
-  it('cStat 539 (rejeitada genérica): marca REJECTED', async () => {
-    const { useCase } = setup({ cStat: '539', xMotivo: 'Duplicidade' });
+  it('falha da própria consulta (cStat 109 serviço paralisado): NÃO vira rejeição', async () => {
+    const antiga = { ...nfeProcessing(), updatedAt: new Date(Date.now() - 10 * 60_000) } as NFe;
+    const { useCase, nfeRepo } = setup({ cStat: '109', xMotivo: 'Serviço paralisado' }, antiga);
     const result = await useCase.execute({ nfeId: 'nfe-1', certificateVaultRef: 'm:c' });
-    expect(result.nfe.status).toBe(DocumentStatus.REJECTED);
+    expect(result.resolved).toBe(false);
+    expect(nfeRepo.update).not.toHaveBeenCalled();
   });
 
   it('NFe já saiu de PROCESSING: short-circuit sem chamar SEFAZ', async () => {

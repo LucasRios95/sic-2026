@@ -470,6 +470,7 @@ export class EmitirNFeUseCase {
     // 7-9) Assina e transmite (caminho síncrono nesta versão)
     let finalNFe = persisted;
     let transmissionError: string | null = null;
+    const signed: { xml: string | null } = { xml: null };
     const contingenciaSvc =
       formaEmissao === FormaEmissao.CONTINGENCIA_SVC_AN ||
       formaEmissao === FormaEmissao.CONTINGENCIA_SVC_RS;
@@ -481,6 +482,7 @@ export class EmitirNFeUseCase {
           chave.value,
           request,
           contingenciaSvc,
+          signed,
         );
       } catch (err) {
         // Falha na transmissão deixa a NFe em PROCESSING; o worker de reconciliação
@@ -490,7 +492,8 @@ export class EmitirNFeUseCase {
         transmissionError = err instanceof Error ? err.message : String(err);
         finalNFe = await this.nfeRepository.update(persisted.id, {
           status: DocumentStatus.PROCESSING,
-          xmlAssinado: xmlUnsigned, // guarda mesmo sem assinatura — útil para debug
+          // Assinado quando a falha foi na transmissão; sem assinatura só se nem assinou.
+          xmlAssinado: signed.xml ?? xmlUnsigned,
           // Grava a mensagem no xMotivo pra UI mostrar o motivo da falha. Truncamos
           // pra coluna varchar(300); detalhes completos ficam nos logs estruturados.
           xMotivo: transmissionError.slice(0, 300),
@@ -691,6 +694,7 @@ export class EmitirNFeUseCase {
     chaveAcesso: string,
     request: EmitirNFeRequest,
     contingenciaSvc: boolean,
+    signed: { xml: string | null },
   ): Promise<NFe> {
     // certificateVaultRef no payload é, na prática, o Certificate.id que o frontend
     // recebeu no ListCertificates (o vault_ref real nunca sai do servidor). Aqui
@@ -732,6 +736,12 @@ export class EmitirNFeUseCase {
       signedXml.replace(/^<\?xml[^>]+\?>\s*/, ''), // remove o declaration interno
       '</enviNFe>',
     ].join('');
+
+    // Guarda o XML assinado ANTES de transmitir: se a conexão cair no meio, a SEFAZ pode
+    // ter autorizado mesmo assim, e a reconciliação precisa do XML assinado para montar
+    // o nfeProc. (Antes, a falha deixava só o XML sem assinatura na nota.)
+    await this.nfeRepository.update(persisted.id, { xmlAssinado: signedXml });
+    signed.xml = signedXml;
 
     const company = await this.companyRepository.findById(persisted.companyId);
     if (!company) throw new NotFoundError('Empresa não encontrada (race condition)');

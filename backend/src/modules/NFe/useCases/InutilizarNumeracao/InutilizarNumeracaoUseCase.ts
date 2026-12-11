@@ -107,6 +107,21 @@ export class InutilizarNumeracaoUseCase {
       .andWhere(`n.status != 'DRAFT'`)
       .getMany();
 
+    const emProcessamento = ocupados.filter((n) => n.status === 'PROCESSING');
+    if (emProcessamento.length > 0) {
+      // Bloqueio LOCAL (nada foi enviado à SEFAZ): a nota pode ter sido autorizada mesmo
+      // com a falha de comunicação — inutilizar o número de uma nota autorizada é rejeitado.
+      throw new BusinessRuleError(
+        `Faixa contém ${emProcessamento.length} NF-e em processamento (nº ` +
+          `${emProcessamento.map((n) => n.numero).join(', ')}). Abra cada uma e use ` +
+          '"Consultar SEFAZ": se foi autorizada, cancele a nota; se não chegou à SEFAZ, ' +
+          'exclua-a e então inutilize o número.',
+        'INUTILIZATION_RANGE_OCCUPIED',
+        {
+          numeros: ocupados.map((n) => ({ id: n.id, numero: n.numero, status: n.status })),
+        },
+      );
+    }
     if (ocupados.length > 0) {
       throw new BusinessRuleError(
         `Faixa contém ${ocupados.length} NF-e já emitida(s) — inutilize apenas números virgens. ` +

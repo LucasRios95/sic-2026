@@ -259,6 +259,53 @@ export async function cancelNFe(
   );
 }
 
+export interface ConsultaSefazResult {
+  status: DocumentStatus;
+  /** `true` quando a nota saiu de "Em processamento". */
+  resolved: boolean;
+  cStat: string | null;
+  xMotivo: string | null;
+}
+
+/**
+ * Consulta na SEFAZ a situação de uma NF-e que ficou "Em processamento" por falha de
+ * comunicação. Autorizada lá → vira Autorizada aqui; não consta → vira Rejeitada, o
+ * que libera Reemitir/Excluir.
+ */
+export async function consultarSefazNFe(id: string): Promise<ConsultaSefazResult> {
+  return api<ConsultaSefazResult>(`/nfe/${id}/consultar-sefaz`, {
+    method: 'POST',
+    companyId: companyOrThrow(),
+  });
+}
+
+/** Mensagem para o usuário a partir do resultado de `consultarSefazNFe`. */
+export function describeConsultaSefaz(r: ConsultaSefazResult): { ok: boolean; message: string } {
+  if (r.status === 'AUTHORIZED') {
+    return { ok: true, message: 'A SEFAZ confirmou: NF-e autorizada.' };
+  }
+  if (r.status === 'REJECTED' && r.cStat === '217') {
+    return {
+      ok: true,
+      message:
+        'A nota não chegou à SEFAZ. Ela foi liberada: use Reemitir (mesma numeração) ou Excluir.',
+    };
+  }
+  if (r.resolved) {
+    return {
+      ok: true,
+      message: `Situação na SEFAZ: ${r.cStat ? `cStat ${r.cStat} — ` : ''}${r.xMotivo ?? r.status}`,
+    };
+  }
+  return {
+    ok: false,
+    message:
+      'A SEFAZ ainda não deu uma resposta definitiva' +
+      (r.cStat ? ` (cStat ${r.cStat}${r.xMotivo ? ` — ${r.xMotivo}` : ''})` : '') +
+      '. Aguarde alguns minutos e consulte de novo.',
+  };
+}
+
 /**
  * Exclui a NF-e do sistema local. Backend rejeita se o status já produziu efeito
  * fiscal (AUTHORIZED/CANCELLED/DENIED/INUTILIZED/PROCESSING) — ver DeleteNFeUseCase.

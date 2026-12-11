@@ -39,8 +39,8 @@ interface IResponse {
  *  - AUTHORIZED, CANCELLED, DENIED, INUTILIZED → já têm registro na SEFAZ;
  *    fiscalmente não podem sumir do histórico.
  *  - PROCESSING → ainda em trânsito; pode virar AUTHORIZED na reconciliação.
- *    Quem quiser desistir deve esperar a reconciliação resolver o status final
- *    antes de excluir.
+ *    Quem quiser desistir consulta a SEFAZ (POST /nfe/:id/consultar-sefaz): se a
+ *    nota não consta lá, vira REJECTED e passa a ser excluível.
  *
  * O slot (modelo+serie+numero) fica livre depois — útil para reemitir com a
  * mesma numeração quando o EmitirNFeUseCase encontra o slot vago.
@@ -70,6 +70,13 @@ export class DeleteNFeUseCase {
     const nfe = await this.nfeRepository.findById(request.companyId, request.nfeId);
     if (!nfe) throw new NotFoundError('NF-e não encontrada');
 
+    if (nfe.status === DocumentStatus.PROCESSING) {
+      throw new BusinessRuleError(
+        'NF-e em processamento: use "Consultar SEFAZ" primeiro. Se a nota não constar na ' +
+          'SEFAZ ela é liberada para exclusão/reemissão; se constar, é marcada como autorizada.',
+        'NFE_NOT_DELETABLE',
+      );
+    }
     if (!DeleteNFeUseCase.DELETABLE_STATUSES.has(nfe.status)) {
       throw new BusinessRuleError(
         `NF-e em status ${nfe.status} não pode ser excluída. ` +

@@ -6,6 +6,7 @@ import {
   FileDown,
   FileText,
   RefreshCw,
+  SearchCheck,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -17,7 +18,9 @@ import { env } from '@/env';
 import { NFeImportExportActions } from '@/features/nfe/NFeImportExportActions';
 import {
   cancelNFe,
+  consultarSefazNFe,
   deleteNFe,
+  describeConsultaSefaz,
   downloadNFeXml,
   generateDanfe,
   listNFes,
@@ -292,6 +295,17 @@ function NFeReportTable({
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Falha ao cancelar.'),
   });
 
+  const consultaMutation = useMutation({
+    mutationFn: (id: string) => consultarSefazNFe(id),
+    onSuccess: (result) => {
+      const { ok, message } = describeConsultaSefaz(result);
+      if (ok) toast.success(message);
+      else toast.warning(message);
+      onChanged();
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Falha ao consultar a SEFAZ.'),
+  });
+
   const deleteMutation = useMutation({
     mutationFn: () => deleteNFe(deleteTarget!.id),
     onSuccess: () => {
@@ -400,6 +414,17 @@ function NFeReportTable({
                             onClick={() => setCancelTarget(nfe)}
                           >
                             <Ban className="h-4 w-4" />
+                          </IconButton>
+                        ) : null}
+                        {flags.canConsultarSefaz ? (
+                          <IconButton
+                            title="Consultar SEFAZ (destrava a nota: confirma autorização ou libera reemitir/excluir)"
+                            loading={
+                              consultaMutation.isPending && consultaMutation.variables === nfe.id
+                            }
+                            onClick={() => consultaMutation.mutate(nfe.id)}
+                          >
+                            <SearchCheck className="h-4 w-4" />
                           </IconButton>
                         ) : null}
                         {flags.canReissue ? (
@@ -539,6 +564,8 @@ interface RowFlags {
   canCancel: boolean;
   /** Passou das 24h da autorização — cancelamento vira extemporâneo. */
   foraDoPrazo: boolean;
+  /** Nota travada em PROCESSING — consulta a SEFAZ para resolver o status. */
+  canConsultarSefaz: boolean;
   canReissue: boolean;
   canDelete: boolean;
   canDownloadXml: boolean;
@@ -556,6 +583,7 @@ function rowActions(nfe: NFeListItem): RowFlags {
     // é a SEFAZ. O modal exige ciência explícita antes de transmitir.
     canCancel: isAuthorized,
     foraDoPrazo: isAuthorized && hoursSinceAuth > 24,
+    canConsultarSefaz: nfe.status === 'PROCESSING',
     canReissue: ['REJECTED', 'PENDING', 'DENIED'].includes(nfe.status),
     canDelete: ['DRAFT', 'PENDING', 'SUBMITTED', 'REJECTED', 'ERROR'].includes(nfe.status),
     canDownloadXml: ['AUTHORIZED', 'REJECTED', 'DENIED', 'SUBMITTED', 'PROCESSING'].includes(
