@@ -7,10 +7,18 @@ import { CertificateAccessor } from '@shared/container/providers/CertificateVaul
 import { BusinessRuleError, NotFoundError, ValidationError } from '@shared/errors';
 import { appDataSource } from '@shared/infra/typeorm/data-source';
 
+import { DocumentStatus } from '../../domain/nfe-enums';
 import { NFeEventoXmlBuilder } from '../../domain/NFeEventoXmlBuilder';
 import { SefazSoapClient } from '../../infra/sefaz/SefazSoapClient';
 import { NFeSigner } from '../../infra/signing/NFeSigner';
 import { NFe } from '../../infra/typeorm/entities/NFe';
+
+/** Status em que a nota local nunca consumiu o número junto à SEFAZ. */
+const NAO_CONSUMIU_NUMERO = new Set<string>([
+  DocumentStatus.REJECTED,
+  DocumentStatus.ERROR,
+  DocumentStatus.PENDING,
+]);
 
 interface IRequest {
   companyId: string;
@@ -40,8 +48,10 @@ interface IResponse {
  * geração do XML). Sem inutilização, a SEFAZ vai reportar "lacunas" na escrituração.
  *
  * Pré-condições rigorosas:
- *  - Os números na faixa NÃO podem estar associados a nenhuma NFe persistida (status != DRAFT).
- *    Se algum número já está em uso, recusamos — inutilização exige faixa virgem.
+ *  - Os números na faixa NÃO podem pertencer a NFe com registro na SEFAZ (autorizada,
+ *    cancelada, denegada) nem em PROCESSING (situação desconhecida — consultar antes).
+ *    Notas REJECTED/ERROR/PENDING/DRAFT não consumiram o número e são aceitas; as três
+ *    primeiras viram INUTILIZED quando a SEFAZ homologa.
  *  - Justificativa mínima 15 chars (regra SEFAZ).
  *  - numeroFinal >= numeroInicial.
  *
@@ -122,13 +132,19 @@ export class InutilizarNumeracaoUseCase {
         },
       );
     }
-    if (ocupados.length > 0) {
+    // Notas que comprovadamente NÃO consumiram o número na SEFAZ (rejeitadas, com erro
+    // ou nunca transmitidas) não impedem a inutilização — é justamente o caso de uso.
+    // Homologada a inutilização, elas passam a INUTILIZED (histórico preservado).
+    const naoConsumiram = ocupados.filter((n) => NAO_CONSUMIU_NUMERO.has(n.status));
+    const bloqueantes = ocupados.filter((n) => !NAO_CONSUMIU_NUMERO.has(n.status));
+    if (bloqueantes.length > 0) {
       throw new BusinessRuleError(
-        `Faixa contém ${ocupados.length} NF-e já emitida(s) — inutilize apenas números virgens. ` +
-          `Use cancelamento ou nota de devolução para NF-e existentes.`,
+        `Faixa contém ${bloqueantes.length} NF-e com registro na SEFAZ (nº ` +
+          `${bloqueantes.map((n) => `${n.numero} ${n.status}`).join(', ')}) — inutilização só vale ` +
+          'para números não utilizados. Use cancelamento ou nota de devolução para essas notas.',
         'INUTILIZATION_RANGE_OCCUPIED',
         {
-          numeros: ocupados.map((n) => ({ id: n.id, numero: n.numero, status: n.status })),
+          numeros: bloqueantes.map((n) => ({ id: n.id, numero: n.numero, status: n.status })),
         },
       );
     }
@@ -178,6 +194,19 @@ export class InutilizarNumeracaoUseCase {
         justificativa: request.justificativa,
       },
     });
+
+    if (aceito && naoConsumiram.length > 0) {
+      await appDataSource
+        .createQueryBuilder()
+        .update(NFe)
+        .set({
+          status: DocumentStatus.INUTILIZED,
+          cStat: '102',
+          xMotivo: `Numeração inutilizada na SEFAZ (protocolo ${protocolo ?? 's/ protocolo'}).`,
+        })
+        .whereInIds(naoConsumiram.map((n) => n.id))
+        .execute();
+    }
 
     if (aceito) {
       await this.notifications.info({

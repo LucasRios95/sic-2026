@@ -33,6 +33,11 @@ export interface SoapCallParams {
   contingenciaSvc?: boolean;
   /** Timeout (ms). Default 30s. */
   timeoutMs?: number;
+  /**
+   * Total de tentativas em falha de rede/5xx. Default 2. Só aumente para serviços
+   * idempotentes (consultas) — reenviar autorização/evento em excesso arrisca cStat 656.
+   */
+  maxAttempts?: number;
 }
 
 export interface SoapCallResult {
@@ -58,7 +63,8 @@ export interface SoapCallResult {
  *  - Validar XSD do XML enviado (TSK-100 — pendência documentada).
  *
  * Padrão de retry:
- *  - Erros 5xx ou network → 1 retry após 2s (mitigação de blip transitório).
+ *  - Erros 5xx ou network → retry com espera crescente; 2 tentativas por padrão,
+ *    mais quando o caller pede via `maxAttempts` (consultas idempotentes).
  *  - Erros 4xx ou retornos cStat com rejeição → SEM retry (são erros de negócio).
  */
 @injectable()
@@ -100,7 +106,13 @@ export class SefazSoapClient {
     let errorMessage: string | undefined;
 
     try {
-      const response = await this.callWithSingleRetry(httpClient, url, envelope, params.service);
+      const response = await this.callWithRetry(
+        httpClient,
+        url,
+        envelope,
+        params.service,
+        Math.max(1, params.maxAttempts ?? 2),
+      );
       httpStatus = response.status;
       responseXml = response.data;
       if (httpStatus >= 400) {
@@ -279,26 +291,34 @@ export class SefazSoapClient {
     });
   }
 
-  private async callWithSingleRetry(
+  private async callWithRetry(
     client: AxiosInstance,
     url: string,
     envelope: string,
     service: SefazService,
+    maxAttempts: number,
   ): Promise<{ status: number; data: string }> {
     const tryCall = async () =>
       client.post<string>(url, envelope, {
         headers: { SOAPAction: `http://www.portalfiscal.inf.br/nfe/wsdl/${service}` },
       });
 
-    try {
-      const r = await tryCall();
-      if (r.status >= 500) throw new Error(`HTTP ${r.status}`);
-      return { status: r.status, data: r.data };
-    } catch (err) {
-      // 1 retry após 2s — cobre blip transitório sem mascarar erro persistente.
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      const r = await tryCall();
-      return { status: r.status, data: r.data };
+    // Espera crescente entre tentativas (2s, 4s, 6s...) — cobre blip transitório sem
+    // mascarar erro persistente. Na última tentativa devolve/lança o que vier.
+    for (let attempt = 1; ; attempt++) {
+      const isLast = attempt >= maxAttempts;
+      try {
+        const r = await tryCall();
+        if (r.status >= 500 && !isLast) throw new Error(`HTTP ${r.status}`);
+        return { status: r.status, data: r.data };
+      } catch (err) {
+        if (isLast) throw err;
+        logger.info(
+          { url, attempt, maxAttempts, err: (err as Error).message },
+          'Tentativa SEFAZ falhou — repetindo',
+        );
+        await new Promise((resolve) => setTimeout(resolve, 2_000 * attempt));
+      }
     }
   }
 

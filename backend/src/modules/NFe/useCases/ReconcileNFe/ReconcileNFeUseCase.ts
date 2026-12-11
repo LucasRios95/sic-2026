@@ -111,6 +111,9 @@ export class ReconcileNFeUseCase {
       bodyXml,
       certificateVaultRef: request.certificateVaultRef,
       nfeId: nfe.id,
+      // Consulta é idempotente: insiste mais quando a SEFAZ está derrubando conexões.
+      maxAttempts: 5,
+      timeoutMs: 20_000,
     });
 
     const cStat = result.cStat ?? null;
